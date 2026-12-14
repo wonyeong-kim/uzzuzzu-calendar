@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,12 +12,42 @@ import {
   Briefcase,
   Coffee,
   Wallet,
+  BarChart3,
   Receipt,
   Users,
   ClipboardList,
   Copy,
   Check,
+  Database,
+  Download,
+  Upload,
+  AlertTriangle,
+  FileSpreadsheet,
+  Share2,
+  RotateCcw,
 } from "lucide-react";
+import { computeMonth, computeYear, dayPay, taxOf } from "./calc.js";
+import {
+  loadAll,
+  saveKey,
+  requestPersist,
+  buildBackup,
+  backupFileName,
+  parseBackup,
+  countData,
+  downloadFile,
+  canShareFiles,
+  shareFile,
+  workCsv,
+  settlementCsv,
+  expenseCsv,
+  getLastBackup,
+  markBackupDone,
+  getSnoozeUntil,
+  snoozeBackupReminder,
+  savePreRestoreSnapshot,
+  getPreRestoreSnapshot,
+} from "./store.js";
 
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 const QUICK_VALUES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -34,7 +64,10 @@ const fmtOt = (h) => {
 };
 // 공수 입력창에서 같이 기록하는 식대/추가경비는 이 id로 저장해서 날짜별로 덮어쓴다
 const wkMealId = (k) => `wk-meal-${k}`;
-const wkExtraId = (k) => `wk-extra-${k}`;
+const wkExtraId = (k, i) => `wk-extra-${k}-${i}`;
+const isWkExtra = (id, k) => id === `wk-extra-${k}` || id.startsWith(`wk-extra-${k}-`);
+const EXTRA_SUGGEST = ["주유비", "택시비", "톨비", "주차비", "물품구입", "잡비"];
+const EMPTY_EXTRA = () => [{ label: "", amount: "" }];
 
 const PALETTE = [
   "#b8391d",
@@ -66,16 +99,16 @@ const EXPENSE_TYPES = [
 ];
 
 const C = {
-  bg: "#f4efe6",
-  surface: "#faf6ed",
+  bg: "#f4f5f7",
+  surface: "#f4f5f7",
   card: "#ffffff",
-  ink: "#1f1b16",
-  inkSoft: "#4a4238",
-  muted: "#8c8070",
-  border: "#e4dccb",
-  borderSoft: "#eee6d5",
+  ink: "#191f28",
+  inkSoft: "#4e5968",
+  muted: "#5b6572",
+  border: "#e5e8eb",
+  borderSoft: "#eef0f2",
   accent: "#b8391d",
-  accentSoft: "#f5e4de",
+  accentSoft: "#fbeae5",
   accentDark: "#8e2a14",
   green: "#2d5f4e",
   greenSoft: "#e0ebe5",
@@ -85,8 +118,8 @@ const C = {
   sat: "#2b6cb0",
 };
 
-const FONT_DISPLAY = "'Gowun Batang', 'Noto Serif KR', serif";
-const FONT_BODY = "'IBM Plex Sans KR', 'Pretendard', -apple-system, sans-serif";
+const FONT_DISPLAY = "'Noto Sans KR', 'Pretendard', -apple-system, sans-serif";
+const FONT_BODY = "'Noto Sans KR', 'Pretendard', -apple-system, sans-serif";
 
 const pad = (n) => String(n).padStart(2, "0");
 const dateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -112,23 +145,6 @@ const tint = (hex, alpha) => {
   const g = parseInt(h.slice(2, 4), 16);
   const b = parseInt(h.slice(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-};
-
-// ===== localStorage wrapper =====
-const storage = {
-  get: (key) => {
-    try {
-      const v = localStorage.getItem(key);
-      return v ? { value: v } : null;
-    } catch {
-      return null;
-    }
-  },
-  set: (key, value) => {
-    try {
-      localStorage.setItem(key, value);
-    } catch {}
-  },
 };
 
 export default function App() {
@@ -157,8 +173,7 @@ export default function App() {
   const [lastUsedSiteId, setLastUsedSiteId] = useState(null);
   const [draftOt, setDraftOt] = useState(0); // 야근 시간 (0 = 없음)
   const [draftMeal, setDraftMeal] = useState(""); // 그날 식대
-  const [draftExtra, setDraftExtra] = useState(""); // 그날 추가경비
-  const [draftExtraLabel, setDraftExtraLabel] = useState(""); // 추가경비 항목명
+  const [draftExtras, setDraftExtras] = useState(EMPTY_EXTRA); // 그날 추가경비 (여러 건) [{label, amount}]
 
   // Off tab state
   const [draftOffType, setDraftOffType] = useState("holiday");
@@ -172,13 +187,20 @@ export default function App() {
   const [editingExpense, setEditingExpense] = useState(null); // {dateKey, expense} or {dateKey, new: true}
 
   const [loaded, setLoaded] = useState(false);
+  const blockedRef = useRef(new Set()); // 읽기 실패로 저장을 막아둔 항목
+  const failedRef = useRef(new Set()); // 저장에 실패한 항목
+  const [loadIssues, setLoadIssues] = useState([]);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [showData, setShowData] = useState(false);
+  const [lastBackup, setLastBackup] = useState(0);
+  const [snoozeUntil, setSnoozeUntil] = useState(0);
 
   // Google Fonts
   useEffect(() => {
     const link = document.createElement("link");
     link.rel = "stylesheet";
     link.href =
-      "https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=IBM+Plex+Sans+KR:wght@300;400;500;600;700&display=swap";
+      "https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap";
     document.head.appendChild(link);
     return () => {
       try {
@@ -187,95 +209,81 @@ export default function App() {
     };
   }, []);
 
-  // Load
+  // Load: 읽기에 실패한 항목은 빈 값으로 덮어쓰지 않고(저장 차단) 화면에 알린다
   useEffect(() => {
-    let loadedSites = null;
-    let loadedWU = null;
-    let loadedOff = null;
-    let loadedExp = null;
+    const { data, issues } = loadAll();
+    if (issues.length) {
+      blockedRef.current = new Set(issues.map((i) => i.name));
+      setLoadIssues(issues);
+    }
 
-    try {
-      const r = storage.get("uzzuzzu:sites");
-      if (r?.value) loadedSites = JSON.parse(r.value);
-    } catch {}
-    try {
-      const r = storage.get("uzzuzzu:workUnits");
-      if (r?.value) loadedWU = JSON.parse(r.value);
-    } catch {}
-    try {
-      const r = storage.get("uzzuzzu:offDays");
-      if (r?.value) loadedOff = JSON.parse(r.value);
-    } catch {}
-    try {
-      const r = storage.get("uzzuzzu:expenses");
-      if (r?.value) loadedExp = JSON.parse(r.value);
-    } catch {}
-
-    let loadedWorkers = null;
-    let loadedTeamWork = null;
-    let loadedReports = null;
-    try {
-      const r = storage.get("uzzuzzu:workers");
-      if (r?.value) loadedWorkers = JSON.parse(r.value);
-    } catch {}
-    try {
-      const r = storage.get("uzzuzzu:teamWork");
-      if (r?.value) loadedTeamWork = JSON.parse(r.value);
-    } catch {}
-    try {
-      const r = storage.get("uzzuzzu:dailyReports");
-      if (r?.value) loadedReports = JSON.parse(r.value);
-    } catch {}
-
-    if (!loadedSites) {
-      const defaultSite = {
-        id: genId(),
-        name: "기본 현장",
-        abbr: "기본",
-        rate: 200000,
-        color: PALETTE[0],
-      };
-      loadedSites = [defaultSite];
+    let loadedSites = data.sites || null;
+    if (!loadedSites && !blockedRef.current.has("sites")) {
+      loadedSites = [
+        {
+          id: genId(),
+          name: "기본 현장",
+          abbr: "기본",
+          rate: 200000,
+          color: PALETTE[0],
+        },
+      ];
     }
 
     setSites(loadedSites || []);
-    setWorkUnits(loadedWU || {});
-    setOffDays(loadedOff || {});
-    setExpenses(loadedExp || {});
-    setWorkers(loadedWorkers || []);
-    setTeamWork(loadedTeamWork || {});
-    setDailyReports(loadedReports || {});
+    setWorkUnits(data.workUnits || {});
+    setOffDays(data.offDays || {});
+    setExpenses(data.expenses || {});
+    setWorkers(data.workers || []);
+    setTeamWork(data.teamWork || {});
+    setDailyReports(data.dailyReports || {});
+    setLastBackup(getLastBackup());
+    setSnoozeUntil(getSnoozeUntil());
     setLoaded(true);
+    requestPersist();
   }, []);
 
-  useEffect(() => {
-    if (!loaded) return;
-    storage.set("uzzuzzu:sites", JSON.stringify(sites));
-  }, [sites, loaded]);
-  useEffect(() => {
-    if (!loaded) return;
-    storage.set("uzzuzzu:workUnits", JSON.stringify(workUnits));
-  }, [workUnits, loaded]);
-  useEffect(() => {
-    if (!loaded) return;
-    storage.set("uzzuzzu:offDays", JSON.stringify(offDays));
-  }, [offDays, loaded]);
-  useEffect(() => {
-    if (!loaded) return;
-    storage.set("uzzuzzu:expenses", JSON.stringify(expenses));
-  }, [expenses, loaded]);
-  useEffect(() => {
-    if (!loaded) return;
-    storage.set("uzzuzzu:workers", JSON.stringify(workers));
-  }, [workers, loaded]);
-  useEffect(() => {
-    if (!loaded) return;
-    storage.set("uzzuzzu:teamWork", JSON.stringify(teamWork));
-  }, [teamWork, loaded]);
-  useEffect(() => {
-    if (!loaded) return;
-    storage.set("uzzuzzu:dailyReports", JSON.stringify(dailyReports));
-  }, [dailyReports, loaded]);
+  // Save: 실패하면 조용히 넘어가지 않고 화면에 경고를 띄운다
+  const persist = (name, value) => {
+    if (!loaded || blockedRef.current.has(name)) return;
+    const ok = saveKey(name, value);
+    if (ok) failedRef.current.delete(name);
+    else failedRef.current.add(name);
+    setSaveFailed(failedRef.current.size > 0);
+  };
+  useEffect(() => persist("sites", sites), [sites, loaded]);
+  useEffect(() => persist("workUnits", workUnits), [workUnits, loaded]);
+  useEffect(() => persist("offDays", offDays), [offDays, loaded]);
+  useEffect(() => persist("expenses", expenses), [expenses, loaded]);
+  useEffect(() => persist("workers", workers), [workers, loaded]);
+  useEffect(() => persist("teamWork", teamWork), [teamWork, loaded]);
+  useEffect(() => persist("dailyReports", dailyReports), [dailyReports, loaded]);
+
+  // 백업 알림: 기록이 어느 정도 쌓였고, 백업이 없거나 30일이 지났을 때
+  const showReminder =
+    loaded &&
+    loadIssues.length === 0 &&
+    Object.keys(workUnits).length >= 5 &&
+    Date.now() > snoozeUntil &&
+    (lastBackup === 0 || Date.now() - lastBackup >= 30 * 86400000);
+
+  const currentData = () => ({ sites, workUnits, offDays, expenses, workers, teamWork, dailyReports });
+
+  // 백업 파일로 복원: 복원 직전 데이터는 따로 보관해 두었다가 되돌릴 수 있게 한다
+  const restoreData = (data) => {
+    savePreRestoreSnapshot(buildBackup(currentData()));
+    blockedRef.current.clear();
+    failedRef.current.clear();
+    setSaveFailed(false);
+    setLoadIssues([]);
+    setSites(data.sites);
+    setWorkUnits(data.workUnits);
+    setOffDays(data.offDays);
+    setExpenses(data.expenses);
+    setWorkers(data.workers);
+    setTeamWork(data.teamWork);
+    setDailyReports(data.dailyReports);
+  };
 
   const siteById = useMemo(() => {
     const m = {};
@@ -307,130 +315,20 @@ export default function App() {
     return arr;
   }, [cursor]);
 
-  const summary = useMemo(() => {
-    const year = cursor.getFullYear();
-    const month = cursor.getMonth();
-    const perSiteMap = {};
-    for (const s of sites) {
-      perSiteMap[s.id] = {
-        site: s,
-        workDays: 0,
-        totalUnits: 0,
-        otHours: 0,
-        otPay: 0,
-        gross: 0,
-        net: 0,
-        tax: 0,
-        expenses: 0,
-      };
-    }
-    let unsitedExpenses = 0; // 현장 미지정 경비
-
-    const entries = [];
-    for (const [k, e] of Object.entries(workUnits)) {
-      if (!e || typeof e.value !== "number" || e.value <= 0) continue;
-      const d = parseKey(k);
-      if (d.getFullYear() !== year || d.getMonth() !== month) continue;
-      const site = siteById[e.siteId];
-      if (!site) continue;
-      const ps = perSiteMap[site.id];
-      const otHours = Number(e.otHours) > 0 ? Number(e.otHours) : 0;
-      const otPay = otHours * (Number(site.otRate) || 0);
-      ps.workDays += 1;
-      ps.totalUnits += e.value;
-      ps.otHours += otHours;
-      ps.otPay += otPay;
-      ps.gross += e.value * site.rate + otPay;
-      entries.push({ key: k, date: d, value: e.value, site, otHours, otPay });
-    }
-
-    // Expenses
-    const expEntries = [];
-    let totalExpenses = 0;
-    const expensesByType = {};
-    for (const t of EXPENSE_TYPES) expensesByType[t.id] = 0;
-
-    for (const [k, list] of Object.entries(expenses)) {
-      if (!Array.isArray(list)) continue;
-      const d = parseKey(k);
-      if (d.getFullYear() !== year || d.getMonth() !== month) continue;
-      for (const item of list) {
-        if (!item || typeof item.amount !== "number" || item.amount <= 0) continue;
-        totalExpenses += item.amount;
-        expensesByType[item.type] = (expensesByType[item.type] || 0) + item.amount;
-        if (item.siteId && perSiteMap[item.siteId]) {
-          perSiteMap[item.siteId].expenses += item.amount;
-        } else {
-          unsitedExpenses += item.amount;
-        }
-        expEntries.push({ key: k, date: d, ...item });
-      }
-    }
-    expEntries.sort((a, b) => a.date - b.date);
-
-    // Off days
-    const offEntries = [];
-    let totalOffDays = 0;
-    const offByType = {};
-    for (const t of OFFDAY_TYPES) offByType[t.id] = 0;
-
-    for (const [k, e] of Object.entries(offDays)) {
-      if (!e || !e.type) continue;
-      const d = parseKey(k);
-      if (d.getFullYear() !== year || d.getMonth() !== month) continue;
-      totalOffDays += 1;
-      offByType[e.type] = (offByType[e.type] || 0) + 1;
-      offEntries.push({ key: k, date: d, ...e });
-    }
-    offEntries.sort((a, b) => a.date - b.date);
-
-    for (const id in perSiteMap) {
-      const p = perSiteMap[id];
-      p.tax = p.gross * 0.033;
-      p.net = p.gross - p.tax;
-    }
-    entries.sort((a, b) => a.date - b.date);
-
-    let totalDays = 0;
-    let totalUnits = 0;
-    let totalOtHours = 0;
-    let totalOtPay = 0;
-    let totalGross = 0;
-    for (const id in perSiteMap) {
-      totalDays += perSiteMap[id].workDays;
-      totalUnits += perSiteMap[id].totalUnits;
-      totalOtHours += perSiteMap[id].otHours;
-      totalOtPay += perSiteMap[id].otPay;
-      totalGross += perSiteMap[id].gross;
-    }
-    const totalTax = totalGross * 0.033;
-    const totalNet = totalGross - totalTax;
-    const finalProfit = totalNet - totalExpenses;
-
-    const perSite = Object.values(perSiteMap)
-      .filter((p) => p.workDays > 0 || p.expenses > 0)
-      .sort((a, b) => b.gross - a.gross);
-
-    return {
-      perSite,
-      entries,
-      totalDays,
-      totalUnits,
-      totalOtHours,
-      totalOtPay,
-      totalGross,
-      totalNet,
-      totalTax,
-      totalExpenses,
-      unsitedExpenses,
-      finalProfit,
-      expensesByType,
-      expEntries,
-      offEntries,
-      totalOffDays,
-      offByType,
-    };
-  }, [workUnits, sites, siteById, cursor, expenses, offDays]);
+  const summary = useMemo(
+    () =>
+      computeMonth({
+        year: cursor.getFullYear(),
+        month: cursor.getMonth(),
+        sites,
+        workUnits,
+        offDays,
+        expenses,
+        expenseTypeIds: EXPENSE_TYPES.map((t) => t.id),
+        offTypeIds: OFFDAY_TYPES.map((t) => t.id),
+      }),
+    [workUnits, sites, cursor, expenses, offDays]
+  );
 
   const openDay = (d) => {
     const k = dateKey(d);
@@ -441,7 +339,7 @@ export default function App() {
     // 이 날짜에 공수 입력창에서 같이 기록해둔 식대/추가경비
     const dayList = expenses[k] || [];
     const linkedMeal = dayList.find((x) => x.id === wkMealId(k));
-    const linkedExtra = dayList.find((x) => x.id === wkExtraId(k));
+    const linkedExtras = dayList.filter((x) => isWkExtra(x.id, k));
 
     // Default tab logic
     if (existing) {
@@ -450,14 +348,16 @@ export default function App() {
       setInputValue(String(existing.value));
       setDraftOt(Number(existing.otHours) > 0 ? Number(existing.otHours) : 0);
       setDraftMeal(linkedMeal ? String(linkedMeal.amount) : "");
-      setDraftExtra(linkedExtra ? String(linkedExtra.amount) : "");
-      setDraftExtraLabel(linkedExtra?.otherLabel || "");
+      setDraftExtras(
+        linkedExtras.length
+          ? linkedExtras.map((x) => ({ label: x.otherLabel || "", amount: String(x.amount) }))
+          : EMPTY_EXTRA()
+      );
     } else {
       const defSiteId = lastUsedSiteId || sites[0]?.id || null;
       const defSite = sites.find((s) => s.id === defSiteId);
       setDraftOt(0);
-      setDraftExtra("");
-      setDraftExtraLabel("");
+      setDraftExtras(EMPTY_EXTRA());
       if (off) {
         setModalTab("off");
         setDraftMeal("");
@@ -475,34 +375,20 @@ export default function App() {
   };
 
   // 공수 입력창의 식대/추가경비를 경비 목록에 날짜별로 덮어쓴다 (금액이 비면 삭제)
-  const syncDayExpenses = (k, siteId, mealStr, extraStr, extraLabel) => {
+  const syncDayExpenses = (k, siteId, mealStr, extras) => {
     const meal = Math.round(Number(mealStr)) || 0;
-    const extra = Math.round(Number(extraStr)) || 0;
+    const extraRows = (extras || [])
+      .map((e) => ({ label: (e.label || "").trim() || "추가경비", amount: Math.round(Number(e.amount)) || 0 }))
+      .filter((e) => e.amount > 0);
     setExpenses((prev) => {
       const next = { ...prev };
-      const rest = (next[k] || []).filter(
-        (x) => x.id !== wkMealId(k) && x.id !== wkExtraId(k)
-      );
+      const rest = (next[k] || []).filter((x) => x.id !== wkMealId(k) && !isWkExtra(x.id, k));
       if (meal > 0) {
-        rest.push({
-          id: wkMealId(k),
-          type: "meal",
-          otherLabel: "",
-          amount: meal,
-          memo: "",
-          siteId,
-        });
+        rest.push({ id: wkMealId(k), type: "meal", otherLabel: "", amount: meal, memo: "", siteId });
       }
-      if (extra > 0) {
-        rest.push({
-          id: wkExtraId(k),
-          type: "other",
-          otherLabel: (extraLabel || "").trim() || "추가경비",
-          amount: extra,
-          memo: "",
-          siteId,
-        });
-      }
+      extraRows.forEach((e, i) => {
+        rest.push({ id: wkExtraId(k, i), type: "other", otherLabel: e.label, amount: e.amount, memo: "", siteId });
+      });
       if (rest.length === 0) delete next[k];
       else next[k] = rest;
       return next;
@@ -526,9 +412,9 @@ export default function App() {
     });
     // 공수가 있을 때만 식대/추가경비를 같이 저장, 공수를 지우면 같이 지움
     if (Number.isFinite(v) && v > 0) {
-      syncDayExpenses(selectedKey, draftSiteId, draftMeal, draftExtra, draftExtraLabel);
+      syncDayExpenses(selectedKey, draftSiteId, draftMeal, draftExtras);
     } else {
-      syncDayExpenses(selectedKey, draftSiteId, "", "", "");
+      syncDayExpenses(selectedKey, draftSiteId, "", []);
     }
     // If saving work, remove off-day
     if (parseFloat(inputValue) > 0) {
@@ -549,7 +435,7 @@ export default function App() {
       return next;
     });
     // 이 날 공수와 같이 입력한 식대/추가경비도 함께 삭제
-    syncDayExpenses(selectedKey, null, "", "", "");
+    syncDayExpenses(selectedKey, null, "", []);
     setSelectedKey(null);
   };
 
@@ -570,7 +456,7 @@ export default function App() {
       delete next[selectedKey];
       return next;
     });
-    syncDayExpenses(selectedKey, null, "", "", "");
+    syncDayExpenses(selectedKey, null, "", []);
     setSelectedKey(null);
   };
 
@@ -702,19 +588,22 @@ export default function App() {
   const selectedExpenses = selectedKey ? expenses[selectedKey] || [] : [];
   const draftSite = draftSiteId ? siteById[draftSiteId] : null;
   const previewValue = parseFloat(inputValue);
-  const previewBase =
+  const previewPay =
     Number.isFinite(previewValue) && previewValue > 0 && draftSite
-      ? previewValue * draftSite.rate
-      : 0;
-  const previewOtPay =
-    previewBase > 0 && draftSite && draftOt > 0
-      ? draftOt * (Number(draftSite.otRate) || 0)
-      : 0;
-  const previewGross = previewBase + previewOtPay;
-  const previewTax = previewGross * 0.033;
+      ? dayPay(previewValue, draftSite.rate, draftOt, draftSite.otRate)
+      : { base: 0, ot: 0, gross: 0 };
+  const previewBase = previewPay.base;
+  const previewOtPay = previewPay.ot;
+  const previewGross = previewPay.gross;
+  const previewTax = taxOf(previewGross);
   const previewNet = previewGross - previewTax;
   const previewMeal = Math.round(Number(draftMeal)) || 0;
-  const previewExtra = Math.round(Number(draftExtra)) || 0;
+  const previewExtra = draftExtras.reduce((sum, e) => sum + (Math.round(Number(e.amount)) || 0), 0);
+  const setExtraField = (i, field, value) =>
+    setDraftExtras((prev) => prev.map((e, idx) => (idx === i ? { ...e, [field]: value } : e)));
+  const removeExtraRow = (i) =>
+    setDraftExtras((prev) => (prev.length <= 1 ? EMPTY_EXTRA() : prev.filter((_, idx) => idx !== i)));
+  const addExtraRow = () => setDraftExtras((prev) => [...prev, { label: "", amount: "" }]);
 
   return (
     <div
@@ -731,95 +620,128 @@ export default function App() {
         .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
       `}</style>
 
-      <div className="max-w-5xl mx-auto px-4 py-6 md:py-10">
-        <header className="flex items-start justify-between mb-6 md:mb-8 gap-3">
-          <div className="flex items-center gap-3 md:gap-4">
-            <div
-              className="flex items-center justify-center rounded-md shrink-0"
-              style={{
-                width: 56,
-                height: 56,
-                background: C.accent,
-                color: "#f8efd8",
-                fontFamily: FONT_DISPLAY,
-                fontWeight: 700,
-                fontSize: 20,
-                letterSpacing: "-0.04em",
-                lineHeight: 1,
-                boxShadow: "2px 2px 0 rgba(31, 27, 22, 0.15)",
-              }}
-            >
-              우쭈쭈
-            </div>
-            <div className="min-w-0">
-              <h1
-                className="tracking-tight leading-none whitespace-nowrap"
-                style={{
-                  fontFamily: FONT_DISPLAY,
-                  fontWeight: 700,
-                  color: C.ink,
-                  fontSize: "clamp(18px, 5.2vw, 30px)",
-                }}
-              >
-                오늘도 우쭈쭈
-              </h1>
-              <p className="mt-1.5 text-xs md:text-sm" style={{ color: C.muted }}>
-                공수 · 휴무 · 경비를 한 곳에
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5 shrink-0">
-            <button
-              onClick={() => setShowTeamModal(true)}
-              className="flex items-center gap-2 px-3 py-2 text-sm rounded-lg"
-              style={{
-                background: C.card,
-                border: `1px solid ${C.border}`,
-                color: C.inkSoft,
-              }}
-            >
-              <Users size={16} />
-              <span>팀 관리</span>
-              <span
-                className="num text-xs px-1.5 py-0.5 rounded-full"
-                style={{ background: C.surface, color: C.muted }}
-              >
-                {workers.length}
-              </span>
-            </button>
-
+      <div className="max-w-5xl mx-auto px-4 pt-5 md:pt-10" style={{ paddingBottom: 96 }}>
+        <header className="flex items-center justify-between mb-4 gap-3" style={{ minHeight: 40 }}>
+          <h1
+            className="whitespace-nowrap"
+            style={{ fontWeight: 900, letterSpacing: "-0.5px", color: C.ink, fontSize: 20 }}
+          >
+            오늘도 <span style={{ color: C.accent }}>우쭈쭈</span>
+          </h1>
+          <div className="flex gap-2 shrink-0">
             <button
               onClick={() => setShowSitesList(true)}
-              className="flex items-center gap-2 px-3 py-2 text-sm rounded-lg"
-              style={{
-                background: C.card,
-                border: `1px solid ${C.border}`,
-                color: C.inkSoft,
-              }}
+              aria-label="현장 관리"
+              className="relative flex items-center justify-center rounded-xl"
+              style={{ width: 40, height: 40, background: C.card, color: C.inkSoft }}
             >
-              <Building2 size={16} />
-              <span>현장 관리</span>
-              <span
-                className="num text-xs px-1.5 py-0.5 rounded-full"
-                style={{ background: C.surface, color: C.muted }}
-              >
-                {sites.length}
-              </span>
+              <Building2 size={20} />
+            </button>
+            <button
+              onClick={() => setShowTeamModal(true)}
+              aria-label="팀 관리"
+              className="relative flex items-center justify-center rounded-xl"
+              style={{ width: 40, height: 40, background: C.card, color: C.inkSoft }}
+            >
+              <Users size={20} />
+            </button>
+            <button
+              onClick={() => setShowData(true)}
+              aria-label="백업·연간"
+              className="relative flex items-center justify-center rounded-xl"
+              style={{ width: 40, height: 40, background: C.card, color: C.inkSoft }}
+            >
+              <Database size={20} />
+              {(loadIssues.length > 0 || saveFailed) && (
+                <span
+                  className="absolute rounded-full"
+                  style={{ width: 9, height: 9, background: C.accent, top: 5, right: 5 }}
+                />
+              )}
             </button>
           </div>
         </header>
 
-        <div className="grid lg:grid-cols-5 gap-4 md:gap-5">
+        <NoticeBanners
+          loadIssues={loadIssues}
+          saveFailed={saveFailed}
+          showReminder={showReminder}
+          lastBackup={lastBackup}
+          onOpenData={() => setShowData(true)}
+          onSnooze={() => {
+            snoozeBackupReminder(7);
+            setSnoozeUntil(getSnoozeUntil());
+          }}
+          onDownloadRaw={(issue) =>
+            downloadFile(`uzzuzzu-damaged-${issue.name}.txt`, issue.raw || "", "text/plain")
+          }
+          onResolveIssue={(issue) => {
+            blockedRef.current.delete(issue.name);
+            setLoadIssues((prev) => prev.filter((i) => i.name !== issue.name));
+            // 이제부터 이 항목도 저장된다 (원본은 'uzzuzzu:corrupt:*' 에 보관돼 있음)
+            const ok = saveKey(issue.name, currentData()[issue.name]);
+            if (!ok) {
+              failedRef.current.add(issue.name);
+              setSaveFailed(true);
+            }
+          }}
+        />
+
+        {/* 이번 달 한눈에 보기 */}
+        <div
+          className="rounded-3xl mb-3 md:mb-4"
+          style={{ background: C.card, padding: "18px 20px 16px" }}
+        >
+          <div className="flex items-center justify-between">
+            <div className="text-sm font-medium" style={{ color: C.muted }}>
+              {cursor.getMonth() + 1}월 예상 실수령
+            </div>
+            <div className="text-xs num" style={{ color: C.muted }}>
+              세전 {won(summary.totalGross)}원
+            </div>
+          </div>
+          <div className="flex items-baseline gap-0.5 mt-0.5" style={{ color: C.accent }}>
+            <span
+              className="num"
+              style={{ fontSize: 34, fontWeight: 900, letterSpacing: "-1px", lineHeight: 1.2 }}
+            >
+              {won(summary.totalNet)}
+            </span>
+            <span style={{ fontSize: 18, fontWeight: 700 }}>원</span>
+          </div>
+          {summary.totalExpenses > 0 && (
+            <div className="text-xs num mt-0.5" style={{ color: C.muted }}>
+              경비 {won(summary.totalExpenses)}원 빼면 순수익 {won(summary.finalProfit)}원
+            </div>
+          )}
+          <div className="grid grid-cols-3 gap-2 mt-3">
+            {[
+              ["근무", `${summary.totalDays}일`],
+              ["공수", summary.totalUnits === 0 ? "0" : fmtUnits(summary.totalUnits)],
+              ["야근", summary.totalOtHours > 0 ? fmtOt(summary.totalOtHours) : "-"],
+            ].map(([k, v]) => (
+              <div
+                key={k}
+                className="rounded-xl text-center num"
+                style={{ background: C.surface, padding: "9px 6px" }}
+              >
+                <div className="text-[11px]" style={{ color: C.muted }}>
+                  {k}
+                </div>
+                <div className="text-[15px]" style={{ fontWeight: 700 }}>
+                  {v}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid lg:grid-cols-5 gap-3 md:gap-5">
           {/* Calendar */}
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-3" id="sec-calendar">
             <div
-              className="rounded-2xl p-3 md:p-5"
-              style={{
-                background: C.card,
-                border: `1px solid ${C.border}`,
-                boxShadow: "0 1px 2px rgba(31, 27, 22, 0.04)",
-              }}
+              className="rounded-3xl p-3 md:p-5"
+              style={{ background: C.card }}
             >
               <div className="flex items-center justify-between mb-4 md:mb-5">
                 <button
@@ -882,7 +804,7 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="grid grid-cols-7 gap-1 md:gap-1.5">
+              <div className="grid grid-cols-7 gap-y-0.5">
                 {cells.map((d, i) => {
                   if (!d) return <div key={i} className="aspect-square" />;
                   const k = dateKey(d);
@@ -910,125 +832,76 @@ export default function App() {
                   }
                   if (isToday) cellBorder = `2px solid ${C.accent}`;
 
+                  const dayColor = hasWork
+                    ? C.ink
+                    : dow === 0
+                    ? C.sun
+                    : dow === 6
+                    ? C.sat
+                    : C.ink;
                   return (
                     <button
                       key={i}
                       onClick={() => openDay(d)}
-                      className="aspect-square rounded-lg flex flex-col p-1 md:p-1.5 relative overflow-hidden"
-                      style={{ background: cellBg, border: cellBorder, color: C.ink }}
+                      aria-label={`${d.getMonth() + 1}월 ${d.getDate()}일`}
+                      className="rounded-xl flex flex-col items-center relative"
+                      style={{
+                        height: 56,
+                        paddingTop: 5,
+                        gap: 3,
+                        background: "transparent",
+                        boxShadow: isToday ? `inset 0 0 0 2px ${C.accent}` : "none",
+                        color: C.ink,
+                      }}
                     >
-                      <div className="flex items-start justify-between w-full gap-1">
+                      <span
+                        className="num leading-none"
+                        style={{
+                          fontSize: 13,
+                          lineHeight: "18px",
+                          fontWeight: isToday ? 900 : 500,
+                          color: dayColor,
+                        }}
+                      >
+                        {d.getDate()}
+                      </span>
+                      {hasWork && (
                         <span
-                          className="text-[11px] md:text-xs leading-none font-medium num"
+                          className="num whitespace-nowrap"
                           style={{
-                            color: hasWork
-                              ? site.color
-                              : hasOff && offType
-                              ? offType.color
-                              : dow === 0
-                              ? C.sun
-                              : dow === 6
-                              ? C.sat
-                              : C.inkSoft,
+                            fontSize: 11,
+                            lineHeight: "18px",
+                            fontWeight: 700,
+                            padding: "0 6px",
+                            borderRadius: 9,
+                            background: tint(site.color, 0.16),
+                            color: site.color,
                           }}
                         >
-                          {d.getDate()}
+                          {fmtUnits(entry.value)}
+                          {Number(entry.otHours) > 0 ? ` +${entry.otHours}h` : ""}
                         </span>
-                        {hasWork && (
-                          <span
-                            className="text-[8px] md:text-[9px] rounded leading-tight"
-                            style={{
-                              background: site.color,
-                              color: "#fff",
-                              fontWeight: 600,
-                              maxWidth: "65%",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                              padding: "1px 4px",
-                            }}
-                          >
-                            {site.abbr}
-                          </span>
-                        )}
-                        {hasOff && offType && (
-                          <span
-                            className="text-[8px] md:text-[9px] rounded leading-tight"
-                            style={{
-                              background: offType.color,
-                              color: "#fff",
-                              fontWeight: 600,
-                              padding: "1px 4px",
-                            }}
-                          >
-                            {offType.short}
-                          </span>
-                        )}
-                      </div>
-
-                      {hasWork && (
-                        <div className="flex-1 flex flex-col items-center justify-center gap-0.5">
-                          <span
-                            className="leading-none num"
-                            style={{
-                              fontFamily: FONT_DISPLAY,
-                              fontWeight: 700,
-                              color: site.color,
-                              fontSize: "clamp(14px, 3.6vw, 22px)",
-                            }}
-                          >
-                            {fmtUnits(entry.value)}
-                          </span>
-                          {Number(entry.otHours) > 0 && (
-                            <span
-                              className="leading-none num"
-                              style={{
-                                color: C.orange,
-                                fontWeight: 700,
-                                fontSize: "clamp(8px, 2.2vw, 11px)",
-                              }}
-                            >
-                              야근{entry.otHours}h
-                            </span>
-                          )}
-                        </div>
                       )}
-
                       {hasOff && !hasWork && offType && (
-                        <div className="flex-1 flex items-center justify-center">
-                          <span
-                            className="text-[10px] md:text-xs"
-                            style={{
-                              fontFamily: FONT_DISPLAY,
-                              fontWeight: 600,
-                              color: offType.color,
-                            }}
-                          >
-                            {offType.label}
-                          </span>
-                        </div>
-                      )}
-
-                      {isToday && !hasWork && !hasOff && (
-                        <div className="flex-1 flex items-center justify-center">
-                          <span
-                            className="text-[9px] uppercase tracking-widest"
-                            style={{ color: C.accent, fontWeight: 600 }}
-                          >
-                            TODAY
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Expense indicator dot at bottom */}
-                      {hasExp && (
-                        <div
-                          className="absolute bottom-0.5 right-0.5 rounded-full"
+                        <span
+                          className="whitespace-nowrap"
                           style={{
-                            width: 6,
-                            height: 6,
-                            background: C.orange,
+                            fontSize: 11,
+                            lineHeight: "18px",
+                            fontWeight: 700,
+                            padding: "0 6px",
+                            borderRadius: 9,
+                            background: tint(offType.color, 0.14),
+                            color: offType.color,
                           }}
+                        >
+                          {offType.label}
+                        </span>
+                      )}
+                      {hasExp && (
+                        <span
+                          className="absolute rounded-full"
+                          style={{ width: 6, height: 6, background: C.orange, top: 6, right: 8 }}
                           title={`경비 ${won(expenseTotal)}원`}
                         />
                       )}
@@ -1063,11 +936,11 @@ export default function App() {
           </div>
 
           {/* Summary */}
-          <aside className="lg:col-span-2 space-y-4">
+          <aside className="lg:col-span-2 space-y-3" id="sec-summary">
             {/* Grand total */}
             <div
-              className="rounded-2xl p-5 md:p-6"
-              style={{ background: C.card, border: `1px solid ${C.border}` }}
+              className="rounded-3xl p-5 md:p-6"
+              style={{ background: C.card }}
             >
               <div className="flex items-baseline justify-between mb-4">
                 <h2 className="text-lg" style={{ fontFamily: FONT_DISPLAY, fontWeight: 700 }}>
@@ -1100,9 +973,9 @@ export default function App() {
 
               <div className="space-y-2.5 mb-4">
                 <AmountRow label="총 지급액" value={summary.totalGross} color={C.inkSoft} />
-                <AmountRow label="세금 (3.3%)" value={summary.totalTax} color={C.muted} minus />
+                <AmountRow label="세금 (3.3% 예상)" value={summary.totalTax} color={C.muted} minus />
                 <AmountRow
-                  label="실수령액"
+                  label="예상 실수령액"
                   value={summary.totalNet}
                   color={C.green}
                   bold
@@ -1122,7 +995,7 @@ export default function App() {
                   className="text-xs mb-1"
                   style={{ color: C.green, fontWeight: 600, letterSpacing: "0.02em" }}
                 >
-                  {summary.totalExpenses > 0 ? "순수익 (경비 차감)" : "이번 달 실수령액"}
+                  {summary.totalExpenses > 0 ? "예상 순수익 (경비 차감)" : "이번 달 예상 실수령액"}
                 </div>
                 <div
                   className="leading-none num"
@@ -1144,8 +1017,8 @@ export default function App() {
             {/* Per-site breakdown */}
             {summary.perSite.length > 0 && (
               <div
-                className="rounded-2xl p-5 md:p-6"
-                style={{ background: C.card, border: `1px solid ${C.border}` }}
+                className="rounded-3xl p-5 md:p-6"
+                style={{ background: C.card }}
               >
                 <h3
                   className="text-base mb-3"
@@ -1207,7 +1080,7 @@ export default function App() {
                         style={{ borderTop: `1px dashed ${tint(p.site.color, 0.25)}` }}
                       >
                         <span className="text-xs" style={{ color: C.green, fontWeight: 600 }}>
-                          {p.expenses > 0 ? "순수익" : "실수령"}
+                          {p.expenses > 0 ? "예상 순수익" : "예상 실수령"}
                         </span>
                         <span
                           className="num"
@@ -1252,7 +1125,8 @@ export default function App() {
             {/* Expense breakdown */}
             {summary.totalExpenses > 0 && (
               <div
-                className="rounded-2xl p-5 md:p-6"
+                id="sec-expense"
+                className="rounded-3xl p-5 md:p-6"
                 style={{ background: C.card, border: `1px solid ${C.border}` }}
               >
                 <div className="flex items-baseline justify-between mb-3">
@@ -1301,8 +1175,8 @@ export default function App() {
             {/* Off-day breakdown */}
             {summary.totalOffDays > 0 && (
               <div
-                className="rounded-2xl p-5 md:p-6"
-                style={{ background: C.card, border: `1px solid ${C.border}` }}
+                className="rounded-3xl p-5 md:p-6"
+                style={{ background: C.card }}
               >
                 <div className="flex items-baseline justify-between mb-3">
                   <h3 className="text-base" style={{ fontFamily: FONT_DISPLAY, fontWeight: 700 }}>
@@ -1338,8 +1212,8 @@ export default function App() {
             {/* Daily log */}
             {(summary.entries.length > 0 || summary.expEntries.length > 0 || summary.offEntries.length > 0) && (
               <div
-                className="rounded-2xl p-5 md:p-6"
-                style={{ background: C.card, border: `1px solid ${C.border}` }}
+                className="rounded-3xl p-5 md:p-6"
+                style={{ background: C.card }}
               >
                 <h3
                   className="text-base mb-3"
@@ -1400,7 +1274,7 @@ export default function App() {
                                 className="text-xs num"
                                 style={{ color: C.muted, minWidth: 68, textAlign: "right" }}
                               >
-                                {won(e.value * e.site.rate + (e.otPay || 0))}원
+                                {won(e.pay)}원
                               </span>
                             </span>
                           </button>
@@ -1494,9 +1368,33 @@ export default function App() {
         </div>
 
         <footer className="mt-6 text-center text-xs" style={{ color: C.muted }}>
-          실수령 = 공수 × 단가 × 96.7% · 순수익 = 실수령 − 경비 · 자동 저장
+          예상 실수령 = 지급액 − 세금 3.3% (원 미만 반올림, 현장별 계산) · 순수익 = 실수령 − 경비 · 실제 원천징수액과 몇 원 차이 날 수 있어요
         </footer>
       </div>
+
+      {/* 하단 메뉴 */}
+      <nav
+        aria-label="메뉴"
+        className="fixed left-0 right-0 bottom-0 grid grid-cols-4 z-40"
+        style={{ height: 68, background: C.card, borderTop: `1px solid ${C.border}` }}
+      >
+        {[
+          ["cal", "달력", CalendarIcon, () => window.scrollTo({ top: 0, behavior: "smooth" })],
+          ["sum", "정산", BarChart3, () => document.getElementById("sec-summary")?.scrollIntoView({ behavior: "smooth", block: "start" })],
+          ["exp", "경비", Wallet, () => (document.getElementById("sec-expense") || document.getElementById("sec-summary"))?.scrollIntoView({ behavior: "smooth", block: "start" })],
+          ["team", "팀", Users, () => setShowTeamModal(true)],
+        ].map(([id, label, Icon, fn]) => (
+          <button
+            key={id}
+            onClick={fn}
+            className="flex flex-col items-center justify-center gap-1"
+            style={{ color: C.muted, fontSize: 11, fontWeight: 500 }}
+          >
+            <Icon size={22} />
+            {label}
+          </button>
+        ))}
+      </nav>
 
       {/* Day Modal with Tabs */}
       {selectedDate && (
@@ -1754,46 +1652,65 @@ export default function App() {
                           원
                         </span>
                       </div>
+                      <datalist id="extra-suggest">
+                        {EXTRA_SUGGEST.map((x) => (
+                          <option key={x} value={x} />
+                        ))}
+                      </datalist>
+                      {draftExtras.map((ex, i) => (
+                        <div key={i} className="flex items-center gap-2">
+                          <span className="text-sm shrink-0" style={{ color: C.inkSoft, width: 64 }}>
+                            {i === 0 ? "📝 추가" : ""}
+                          </span>
+                          <input
+                            type="text"
+                            list="extra-suggest"
+                            value={ex.label}
+                            onChange={(e) => setExtraField(i, "label", e.target.value)}
+                            placeholder="항목 (예: 주유비)"
+                            maxLength={20}
+                            aria-label={`추가경비 ${i + 1} 항목명`}
+                            className="px-3 py-2.5 rounded-lg text-sm"
+                            style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.ink, width: "36%", minWidth: 0 }}
+                          />
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            step="1000"
+                            min="0"
+                            value={ex.amount}
+                            onChange={(e) => setExtraField(i, "amount", e.target.value)}
+                            placeholder="금액"
+                            aria-label={`추가경비 ${i + 1} 금액`}
+                            className="flex-1 min-w-0 px-3 py-2.5 rounded-lg text-sm num"
+                            style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.ink }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeExtraRow(i)}
+                            aria-label={`추가경비 ${i + 1} 삭제`}
+                            className="shrink-0 flex items-center justify-center rounded-lg"
+                            style={{ width: 36, height: 40, color: C.muted, background: C.surface, border: `1px solid ${C.border}` }}
+                          >
+                            <X size={16} />
+                          </button>
+                        </div>
+                      ))}
                       <div className="flex items-center gap-2">
-                        <span
-                          className="text-sm shrink-0"
-                          style={{ color: C.inkSoft, width: 64 }}
+                        <span className="shrink-0" style={{ width: 64 }} />
+                        <button
+                          type="button"
+                          onClick={addExtraRow}
+                          className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm"
+                          style={{ color: C.accent, border: `1px dashed ${C.accent}`, fontWeight: 600 }}
                         >
-                          📝 추가
-                        </span>
-                        <input
-                          type="text"
-                          value={draftExtraLabel}
-                          onChange={(e) => setDraftExtraLabel(e.target.value)}
-                          placeholder="항목명 (예: 톨비)"
-                          maxLength={20}
-                          className="px-3 py-2.5 rounded-lg text-sm"
-                          style={{
-                            background: C.surface,
-                            border: `1px solid ${C.border}`,
-                            color: C.ink,
-                            width: "38%",
-                            minWidth: 0,
-                          }}
-                        />
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          step="1000"
-                          min="0"
-                          value={draftExtra}
-                          onChange={(e) => setDraftExtra(e.target.value)}
-                          placeholder="금액"
-                          className="flex-1 min-w-0 px-3 py-2.5 rounded-lg text-sm num"
-                          style={{
-                            background: C.surface,
-                            border: `1px solid ${C.border}`,
-                            color: C.ink,
-                          }}
-                        />
-                        <span className="text-xs shrink-0" style={{ color: C.muted }}>
-                          원
-                        </span>
+                          <Plus size={14} /> 경비 추가
+                        </button>
+                        {draftExtras.filter((e) => Number(e.amount) > 0).length > 1 && (
+                          <span className="text-xs num ml-auto" style={{ color: C.muted }}>
+                            추가경비 합계 {won(previewExtra)}원
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1828,7 +1745,7 @@ export default function App() {
                         </div>
                       )}
                       <div className="flex justify-between text-xs">
-                        <span style={{ color: C.muted }}>세금 (3.3%)</span>
+                        <span style={{ color: C.muted }}>세금 (3.3% 예상)</span>
                         <span className="num" style={{ color: C.muted }}>
                           −{won(previewTax)}원
                         </span>
@@ -1837,7 +1754,7 @@ export default function App() {
                         className="flex justify-between text-sm pt-1.5"
                         style={{ borderTop: `1px dashed ${tint(draftSite.color, 0.3)}` }}
                       >
-                        <span style={{ color: C.green, fontWeight: 600 }}>실수령</span>
+                        <span style={{ color: C.green, fontWeight: 600 }}>예상 실수령</span>
                         <span
                           className="num font-semibold"
                           style={{ color: C.green, fontFamily: FONT_DISPLAY }}
@@ -2262,6 +2179,26 @@ export default function App() {
             </button>
           </div>
         </Modal>
+      )}
+
+      {showData && (
+        <DataModal
+          currentData={currentData()}
+          sites={sites}
+          siteById={siteById}
+          workUnits={workUnits}
+          offDays={offDays}
+          expenses={expenses}
+          expTypeById={expTypeById}
+          initialYear={cursor.getFullYear()}
+          lastBackup={lastBackup}
+          onBackedUp={() => {
+            markBackupDone();
+            setLastBackup(getLastBackup());
+          }}
+          onRestore={restoreData}
+          onClose={() => setShowData(false)}
+        />
       )}
 
       {showTeamModal && (
@@ -3449,5 +3386,490 @@ function WorkerMiniCalendar({ year, month, workerId, teamWork, selDate }) {
         })}
       </div>
     </div>
+  );
+}
+
+// ==================== 안내 배너 (읽기 실패 / 저장 실패 / 백업 알림) ====================
+function NoticeBanners({
+  loadIssues,
+  saveFailed,
+  showReminder,
+  lastBackup,
+  onOpenData,
+  onSnooze,
+  onDownloadRaw,
+  onResolveIssue,
+}) {
+  const boxStyle = (bg, border) => ({
+    background: bg,
+    border: `1px solid ${border}`,
+    borderRadius: 12,
+    padding: "12px 14px",
+  });
+  const btn = (primary) => ({
+    background: primary ? C.accent : C.card,
+    color: primary ? "#fff" : C.inkSoft,
+    border: `1px solid ${primary ? C.accent : C.border}`,
+    borderRadius: 8,
+    padding: "8px 12px",
+    fontSize: 13,
+    fontWeight: 600,
+  });
+  if (!loadIssues.length && !saveFailed && !showReminder) return null;
+  const days = lastBackup ? Math.floor((Date.now() - lastBackup) / 86400000) : null;
+
+  return (
+    <div className="space-y-2.5 mb-5">
+      {loadIssues.map((issue) => (
+        <div key={issue.name} style={boxStyle(C.accentSoft, C.accent)}>
+          <div className="flex items-start gap-2">
+            <AlertTriangle size={18} style={{ color: C.accent, marginTop: 2 }} className="shrink-0" />
+            <div className="text-sm" style={{ color: C.ink }}>
+              <div style={{ fontWeight: 700 }}>저장된 '{issue.label}' 데이터를 읽지 못했어요</div>
+              <p className="mt-1" style={{ color: C.inkSoft, fontSize: 13 }}>
+                원본은 지우지 않고 보관해 두었어요. 이 항목은 아래에서 정리하기 전까지 새로 입력한 내용이
+                저장되지 않아요. 백업 파일이 있다면 '백업·연간'에서 복원하세요.
+              </p>
+              <div className="flex gap-2 mt-2.5 flex-wrap">
+                {issue.raw ? (
+                  <button onClick={() => onDownloadRaw(issue)} style={btn(false)}>
+                    원본 파일로 저장
+                  </button>
+                ) : null}
+                <button onClick={onOpenData} style={btn(true)}>
+                  백업에서 복원
+                </button>
+                <button onClick={() => onResolveIssue(issue)} style={btn(false)}>
+                  무시하고 새로 시작
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ))}
+
+      {saveFailed && (
+        <div style={boxStyle(C.orangeSoft, C.orange)}>
+          <div className="flex items-start gap-2">
+            <AlertTriangle size={18} style={{ color: C.orange, marginTop: 2 }} className="shrink-0" />
+            <div className="text-sm" style={{ color: C.ink }}>
+              <div style={{ fontWeight: 700 }}>저장에 실패했어요</div>
+              <p className="mt-1" style={{ color: C.inkSoft, fontSize: 13 }}>
+                저장 공간이 부족하거나 브라우저가 저장을 막고 있어요. 지금 입력한 내용이 사라질 수 있으니
+                백업 파일부터 저장해 두세요.
+              </p>
+              <div className="mt-2.5">
+                <button onClick={onOpenData} style={btn(true)}>
+                  지금 백업하기
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showReminder && !loadIssues.length && !saveFailed && (
+        <div style={boxStyle(C.surface, C.border)}>
+          <div className="flex items-start gap-2">
+            <Database size={18} style={{ color: C.green, marginTop: 2 }} className="shrink-0" />
+            <div className="text-sm" style={{ color: C.ink }}>
+              <div style={{ fontWeight: 700 }}>
+                {days === null ? "아직 백업한 적이 없어요" : `마지막 백업이 ${days}일 전이에요`}
+              </div>
+              <p className="mt-1" style={{ color: C.inkSoft, fontSize: 13 }}>
+                기록은 이 기기의 브라우저에만 저장돼요. 폰을 바꾸거나 브라우저 데이터를 지우면 사라지니,
+                백업 파일을 한 번 저장해 두세요.
+              </p>
+              <div className="flex gap-2 mt-2.5">
+                <button onClick={onOpenData} style={btn(true)}>
+                  백업하기
+                </button>
+                <button onClick={onSnooze} style={btn(false)}>
+                  7일 뒤에 알림
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ==================== 백업 · 복원 · 연간 요약 ====================
+function DataModal({
+  currentData,
+  sites,
+  siteById,
+  workUnits,
+  offDays,
+  expenses,
+  expTypeById,
+  initialYear,
+  lastBackup,
+  onBackedUp,
+  onRestore,
+  onClose,
+}) {
+  const [view, setView] = useState("main"); // main | annual
+  const [year, setYear] = useState(initialYear);
+  const [msg, setMsg] = useState(null); // {tone, text}
+  const [pending, setPending] = useState(null); // 불러오기 확인 대기 {parsed, fileName}
+  const fileRef = useRef(null);
+  const shareOk = useMemo(() => canShareFiles(), []);
+  const preRestore = getPreRestoreSnapshot();
+
+  const yearSummary = useMemo(
+    () =>
+      computeYear({
+        year,
+        sites,
+        workUnits,
+        offDays,
+        expenses,
+        expenseTypeIds: Object.keys(expTypeById),
+        offTypeIds: [],
+      }),
+    [year, sites, workUnits, offDays, expenses, expTypeById]
+  );
+
+  const counts = countData(currentData);
+  const fmtDate = (ms) => {
+    const d = new Date(ms);
+    return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}`;
+  };
+  const daysAgo = lastBackup ? Math.floor((Date.now() - lastBackup) / 86400000) : null;
+
+  const saveBackup = () => {
+    downloadFile(backupFileName(), buildBackup(currentData), "application/json");
+    onBackedUp();
+    setMsg({ tone: "ok", text: "백업 파일을 저장했어요. 다운로드 폴더를 확인해 보세요." });
+  };
+  const shareBackup = async () => {
+    try {
+      const ok = await shareFile(backupFileName(), buildBackup(currentData), "application/json");
+      if (ok) {
+        onBackedUp();
+        setMsg({ tone: "ok", text: "공유 창으로 백업 파일을 보냈어요." });
+      }
+    } catch (e) {
+      if (!e || e.name !== "AbortError") setMsg({ tone: "err", text: "공유하지 못했어요. '백업 파일 저장'을 사용해 주세요." });
+    }
+  };
+
+  const readFile = async (file) => {
+    setMsg(null);
+    setPending(null);
+    if (!file) return;
+    let text = "";
+    try {
+      text = await file.text();
+    } catch {
+      setMsg({ tone: "err", text: "파일을 읽지 못했어요." });
+      return;
+    }
+    const parsed = parseBackup(text);
+    if (!parsed.ok) {
+      setMsg({ tone: "err", text: parsed.error });
+      return;
+    }
+    setPending({ parsed, fileName: file.name });
+  };
+
+  const applyRestore = (backupFirst) => {
+    if (backupFirst) {
+      downloadFile(`uzzuzzu-before-restore-${backupFileName().replace("uzzuzzu-backup-", "")}`, buildBackup(currentData), "application/json");
+    }
+    onRestore(pending.parsed.data);
+    setPending(null);
+    setMsg({ tone: "ok", text: "복원했어요. 복원 직전 데이터는 '복원 전으로 되돌리기'로 되살릴 수 있어요." });
+  };
+
+  const undoRestore = () => {
+    const parsed = parseBackup(preRestore || "");
+    if (!parsed.ok) {
+      setMsg({ tone: "err", text: "되돌릴 데이터를 읽지 못했어요." });
+      return;
+    }
+    onRestore(parsed.data);
+    setMsg({ tone: "ok", text: "복원 전 상태로 되돌렸어요." });
+  };
+
+  const csv = (kind) => {
+    if (kind === "work") downloadFile(`uzzuzzu-${year}-work.csv`, workCsv(yearSummary), "text/csv");
+    if (kind === "settle") downloadFile(`uzzuzzu-${year}-settlement.csv`, settlementCsv(yearSummary), "text/csv");
+    if (kind === "exp")
+      downloadFile(
+        `uzzuzzu-${year}-expenses.csv`,
+        expenseCsv(
+          yearSummary,
+          (x) => (x.type === "other" && x.otherLabel ? x.otherLabel : expTypeById[x.type]?.label || x.type),
+          (id) => siteById[id]?.name || "삭제된 현장"
+        ),
+        "text/csv"
+      );
+  };
+
+  const card = { background: C.surface, border: `1px solid ${C.borderSoft}`, borderRadius: 12, padding: 14 };
+  const btn = (primary) => ({
+    background: primary ? C.accent : C.card,
+    color: primary ? "#fff" : C.inkSoft,
+    border: `1px solid ${primary ? C.accent : C.border}`,
+    borderRadius: 10,
+    padding: "11px 12px",
+    fontSize: 14,
+    fontWeight: 600,
+  });
+  const t = yearSummary.totals;
+
+  return (
+    <Modal onClose={onClose}>
+      <div className="flex items-center justify-between mb-4">
+        <h3
+          className="text-lg flex items-center gap-2"
+          style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, color: C.ink }}
+        >
+          {view === "annual" ? (
+            <button onClick={() => setView("main")} aria-label="뒤로" style={{ color: C.muted }}>
+              <ArrowLeft size={18} />
+            </button>
+          ) : (
+            <Database size={18} />
+          )}
+          {view === "annual" ? "연간 요약" : "백업 · 연간 내역"}
+        </h3>
+        <button onClick={onClose} aria-label="닫기" style={{ color: C.muted }}>
+          <X size={20} />
+        </button>
+      </div>
+
+      {msg && (
+        <div
+          className="mb-3 text-sm rounded-lg px-3 py-2.5"
+          style={{
+            background: msg.tone === "ok" ? C.greenSoft : C.accentSoft,
+            color: msg.tone === "ok" ? C.green : C.accentDark,
+            fontWeight: 600,
+          }}
+        >
+          {msg.text}
+        </div>
+      )}
+
+      {view === "main" && (
+        <div className="space-y-3">
+          <div style={card}>
+            <div className="text-sm" style={{ color: C.ink, fontWeight: 700 }}>
+              백업
+            </div>
+            <p className="text-xs mt-1" style={{ color: C.muted }}>
+              {lastBackup
+                ? `마지막 백업 ${fmtDate(lastBackup)} (${daysAgo === 0 ? "오늘" : `${daysAgo}일 전`})`
+                : "아직 백업한 적이 없어요"}
+              {" · "}현장 {counts.sites} · 공수 {counts.workDays}일 · 경비 {counts.expenses}건 · 팀원 {counts.workers}명
+            </p>
+            <div className="grid gap-2 mt-3">
+              <button onClick={saveBackup} style={btn(true)} className="flex items-center justify-center gap-2">
+                <Download size={16} /> 백업 파일 저장
+              </button>
+              {shareOk && (
+                <button onClick={shareBackup} style={btn(false)} className="flex items-center justify-center gap-2">
+                  <Share2 size={16} /> 카톡·드라이브로 보내기
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] mt-2.5" style={{ color: C.muted }}>
+              기록은 이 기기의 이 브라우저에만 저장돼요. 기기를 바꿀 때는 백업 파일을 옮겨서 '불러오기' 하세요.
+            </p>
+          </div>
+
+          <div style={card}>
+            <div className="text-sm" style={{ color: C.ink, fontWeight: 700 }}>
+              백업 불러오기
+            </div>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                readFile(e.target.files && e.target.files[0]);
+                e.target.value = "";
+              }}
+            />
+            <button
+              onClick={() => fileRef.current && fileRef.current.click()}
+              style={{ ...btn(false), width: "100%", marginTop: 10 }}
+              className="flex items-center justify-center gap-2"
+            >
+              <Upload size={16} /> 백업 파일 선택
+            </button>
+
+            {pending && (
+              <div className="mt-3 rounded-lg p-3" style={{ background: C.card, border: `1px solid ${C.accent}` }}>
+                <div className="text-sm" style={{ color: C.ink, fontWeight: 700 }}>
+                  이 파일로 복원할까요?
+                </div>
+                <p className="text-xs mt-1" style={{ color: C.inkSoft }}>
+                  {pending.fileName}
+                  {pending.parsed.exportedAt ? ` · ${pending.parsed.exportedAt.slice(0, 10)} 저장` : ""}
+                </p>
+                <p className="text-xs mt-1" style={{ color: C.inkSoft }}>
+                  현장 {pending.parsed.counts.sites} · 공수 {pending.parsed.counts.workDays}일 · 휴무{" "}
+                  {pending.parsed.counts.offDays}일 · 경비 {pending.parsed.counts.expenses}건 · 팀원{" "}
+                  {pending.parsed.counts.workers}명
+                </p>
+                {pending.parsed.dropped > 0 && (
+                  <p className="text-xs mt-1" style={{ color: C.orange }}>
+                    형식이 맞지 않는 {pending.parsed.dropped}건은 제외하고 불러와요.
+                  </p>
+                )}
+                <p className="text-xs mt-1.5" style={{ color: C.accentDark, fontWeight: 600 }}>
+                  지금 기기의 데이터(공수 {counts.workDays}일 · 경비 {counts.expenses}건)가 이 파일 내용으로 바뀌어요.
+                </p>
+                <div className="grid gap-2 mt-3">
+                  <button onClick={() => applyRestore(true)} style={btn(true)}>
+                    지금 데이터를 먼저 백업하고 복원
+                  </button>
+                  <button onClick={() => applyRestore(false)} style={btn(false)}>
+                    바로 복원
+                  </button>
+                  <button onClick={() => setPending(null)} style={btn(false)}>
+                    취소
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {preRestore && !pending && (
+              <button
+                onClick={undoRestore}
+                style={{ ...btn(false), width: "100%", marginTop: 8, fontSize: 13 }}
+                className="flex items-center justify-center gap-2"
+              >
+                <RotateCcw size={15} /> 복원 전 상태로 되돌리기
+              </button>
+            )}
+          </div>
+
+          <button
+            onClick={() => {
+              setMsg(null);
+              setView("annual");
+            }}
+            style={{ ...btn(false), width: "100%", background: C.greenSoft, color: C.green, borderColor: C.green }}
+            className="flex items-center justify-center gap-2"
+          >
+            <FileSpreadsheet size={16} /> 연간 요약 · 엑셀(CSV) 내보내기
+          </button>
+          <p className="text-[11px] text-center" style={{ color: C.muted }}>
+            오늘도 우쭈쭈 v1.3
+          </p>
+        </div>
+      )}
+
+      {view === "annual" && (
+        <div>
+          <div className="flex items-center justify-between mb-3">
+            <button
+              onClick={() => setYear((y) => y - 1)}
+              aria-label="이전 해"
+              className="p-2 rounded-lg"
+              style={{ background: C.surface, border: `1px solid ${C.border}` }}
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <span className="num" style={{ fontFamily: FONT_DISPLAY, fontWeight: 700, fontSize: 20, color: C.ink }}>
+              {year}년
+            </span>
+            <button
+              onClick={() => setYear((y) => y + 1)}
+              aria-label="다음 해"
+              className="p-2 rounded-lg"
+              style={{ background: C.surface, border: `1px solid ${C.border}` }}
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+
+          <div style={{ ...card, padding: 0, overflow: "hidden" }}>
+            <div
+              className="grid text-[11px] px-3 py-2"
+              style={{
+                gridTemplateColumns: "34px 1fr 1.5fr 1.5fr",
+                color: C.muted,
+                borderBottom: `1px solid ${C.border}`,
+                fontWeight: 600,
+              }}
+            >
+              <span>월</span>
+              <span className="text-right">공수</span>
+              <span className="text-right">지급액</span>
+              <span className="text-right">예상 실수령</span>
+            </div>
+            {yearSummary.months.map(({ month, summary }) => {
+              const empty = summary.totalDays === 0;
+              return (
+                <div
+                  key={month}
+                  className="grid text-xs px-3 py-2 num"
+                  style={{
+                    gridTemplateColumns: "34px 1fr 1.5fr 1.5fr",
+                    color: empty ? C.muted : C.ink,
+                    borderBottom: `1px solid ${C.borderSoft}`,
+                    opacity: empty ? 0.55 : 1,
+                  }}
+                >
+                  <span style={{ fontWeight: 600 }}>{month + 1}월</span>
+                  <span className="text-right">{empty ? "-" : fmtUnits(summary.totalUnits)}</span>
+                  <span className="text-right">{empty ? "-" : won(summary.totalGross)}</span>
+                  <span className="text-right">{empty ? "-" : won(summary.totalNet)}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="mt-3 rounded-xl p-3.5 space-y-1.5" style={{ background: C.greenSoft }}>
+            {[
+              ["근무일수", `${t.workDays}일`],
+              ["총 공수", `${fmtUnits(t.totalUnits)}공수`],
+              ["총 지급액", `${won(t.gross)}원`],
+              ["세금 (3.3% 예상)", `−${won(t.tax)}원`],
+              ["예상 실수령액", `${won(t.net)}원`],
+              ["경비", `${won(t.expenses)}원`],
+            ].map(([k, v]) => (
+              <div key={k} className="flex justify-between text-sm">
+                <span style={{ color: C.inkSoft }}>{k}</span>
+                <span className="num" style={{ color: C.ink, fontWeight: 600 }}>
+                  {v}
+                </span>
+              </div>
+            ))}
+            <div className="flex justify-between pt-2 mt-1" style={{ borderTop: `1px dashed ${C.green}` }}>
+              <span style={{ color: C.green, fontWeight: 700 }}>예상 순수익</span>
+              <span className="num" style={{ color: C.green, fontWeight: 700, fontFamily: FONT_DISPLAY, fontSize: 18 }}>
+                {won(t.finalProfit)}원
+              </span>
+            </div>
+          </div>
+          <p className="text-[11px] mt-2" style={{ color: C.muted }}>
+            세금은 월·현장별 지급액에 3.3%를 적용하고 원 미만은 반올림한 예상치예요. 실제 원천징수액과 몇 원
+            차이 날 수 있으니 신고 전에는 지급명세서와 맞춰 보세요.
+          </p>
+
+          <div className="grid gap-2 mt-3">
+            <button onClick={() => csv("work")} style={btn(true)} className="flex items-center justify-center gap-2">
+              <FileSpreadsheet size={16} /> 공수 내역 CSV (하루 한 줄)
+            </button>
+            <button onClick={() => csv("settle")} style={btn(false)} className="flex items-center justify-center gap-2">
+              <FileSpreadsheet size={16} /> 월·현장별 정산 CSV
+            </button>
+            <button onClick={() => csv("exp")} style={btn(false)} className="flex items-center justify-center gap-2">
+              <FileSpreadsheet size={16} /> 경비 내역 CSV
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }
