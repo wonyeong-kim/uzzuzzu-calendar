@@ -15,6 +15,7 @@ export const DATA_KEYS = [
   { name: "workers", label: "팀원", kind: "array" },
   { name: "teamWork", label: "팀원 공수", kind: "object" },
   { name: "dailyReports", label: "작업일보", kind: "object" },
+  { name: "taxSettings", label: "세금 설정", kind: "object" },
 ];
 
 const fullKey = (name) => `uzzuzzu:${name}`;
@@ -179,10 +180,25 @@ export function parseBackup(text) {
     }
     return out;
   };
-  data.workUnits = cleanMap(
-    data.workUnits,
-    (e) => isPlainObject(e) && typeof e.siteId === "string" && typeof e.value === "number" && e.value > 0 && siteIds.has(e.siteId)
-  );
+  const goodEntry = (e) =>
+    isPlainObject(e) && typeof e.siteId === "string" && typeof e.value === "number" && e.value > 0 && siteIds.has(e.siteId);
+  data.workUnits = cleanMap(data.workUnits, goodEntry);
+  // 하루에 현장이 여러 곳인 기록(more)에서 이상한 항목은 뺀다
+  for (const [k, e] of Object.entries(data.workUnits)) {
+    if (e.more === undefined) continue;
+    if (!Array.isArray(e.more)) {
+      delete e.more;
+      dropped++;
+      continue;
+    }
+    const good = e.more.filter(goodEntry);
+    dropped += e.more.length - good.length;
+    if (good.length) data.workUnits[k] = { ...e, more: good };
+    else {
+      const { more, ...rest } = e;
+      data.workUnits[k] = rest;
+    }
+  }
   data.offDays = cleanMap(data.offDays, (e) => isPlainObject(e) && typeof e.type === "string");
   data.expenses = cleanMap(data.expenses, (l) => Array.isArray(l));
   for (const key of Object.keys(data.expenses)) {
@@ -264,27 +280,32 @@ const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0
 
 // 공수 내역: 하루 한 줄
 export function workCsv(yearSummary) {
-  const rows = [["날짜", "요일", "현장", "공수", "일당", "기본 지급액", "야근시간", "야근 수당", "하루 지급액"]];
+  // 수금 체크를 한 번이라도 쓴 경우에만 '수금' 열을 넣는다
+  const tracking = yearSummary.months.some(({ summary }) => summary.entries.some((e) => e.paid));
+  const head = ["날짜", "요일", "현장", "공수", "일당", "기본 지급액", "야근시간", "야근 수당", "하루 지급액"];
+  const rows = [tracking ? [...head, "수금"] : head];
   let units = 0;
   let base = 0;
   let ot = 0;
   let pay = 0;
   for (const { summary } of yearSummary.months) {
     for (const e of summary.entries) {
-      rows.push([ymd(e.date), WD[e.date.getDay()], e.site.name, e.value, e.site.rate, e.basePay, e.otHours || "", e.otPay || 0, e.pay]);
+      const row = [ymd(e.date), WD[e.date.getDay()], e.site.name, e.value, e.rate, e.basePay, e.otHours || "", e.otPay || 0, e.pay];
+      rows.push(tracking ? [...row, e.paid ? "수금" : "미수"] : row);
       units += Math.round(e.value * 100);
       base += e.basePay;
       ot += e.otPay;
       pay += e.pay;
     }
   }
-  rows.push(["합계", "", "", units / 100, "", base, "", ot, pay]);
+  const total = ["합계", "", "", units / 100, "", base, "", ot, pay];
+  rows.push(tracking ? [...total, ""] : total);
   return toCsv(rows);
 }
 
 // 월·현장별 정산: 세금은 월·현장별 지급액에 3.3%를 적용한 예상치
 export function settlementCsv(yearSummary) {
-  const rows = [["월", "현장", "근무일수", "공수", "야근시간", "지급액", "세금(3.3% 예상)", "예상 실수령", "경비"]];
+  const rows = [["월", "현장", "근무일수", "공수", "야근시간", "지급액", "세금(예상)", "예상 실수령", "경비"]];
   for (const { month, summary } of yearSummary.months) {
     for (const p of summary.perSite) {
       rows.push([`${month + 1}월`, p.site.name, p.workDays, p.totalUnits, p.otHours || "", p.gross, p.tax, p.net, p.expenses]);
@@ -305,6 +326,14 @@ export function expenseCsv(yearSummary, typeLabel, siteName) {
       total += x.amount;
     }
   }
-  rows.push(["합계", "", "", total, ""]);
+  rows.push(["경비 합계", "", "", total, ""]);
+  let income = 0;
+  for (const { summary } of yearSummary.months) {
+    for (const x of summary.incomeEntries || []) {
+      rows.push([ymd(x.date), x.siteId ? siteName(x.siteId) : "미지정", "추가수입", x.amount, x.otherLabel || x.memo || ""]);
+      income += x.amount;
+    }
+  }
+  if (income > 0) rows.push(["추가수입 합계", "", "", income, ""]);
   return toCsv(rows);
 }

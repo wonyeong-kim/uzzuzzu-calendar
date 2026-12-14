@@ -147,3 +147,107 @@ test("연간 집계: 월별 값의 합", () => {
   assert.equal(t.totalUnits, 1 + 1 + 7);
   assert.equal(t.expenses, 99999 + 52000);
 });
+
+test("날짜별 단가 덮어쓰기: 현장 210,000 / 1.5공수는 150,000으로 → 합계 645,000, 세금 21,285, 실수령 623,715", () => {
+  const sites = [{ id: "a", name: "A", abbr: "A", rate: 210000, color: "#000" }];
+  const workUnits = {
+    "2026-12-01": { siteId: "a", value: 1 }, // 210,000 (현장 단가)
+    "2026-12-02": { siteId: "a", value: 1.5, rate: 150000 }, // 225,000 (그날 단가)
+    "2026-12-03": { siteId: "a", value: 1, rate: 0 }, // 0 은 무시 → 210,000
+  };
+  const m = computeMonth({ year: 2026, month: 11, sites, workUnits, offDays: {}, expenses: {}, expenseTypeIds: [], offTypeIds: [] });
+  assert.deepEqual(m.entries.map((e) => [e.rate, e.pay]).sort(), [[150000, 225000], [210000, 210000], [210000, 210000]].sort());
+  assert.equal(m.totalGross, 645000);
+  assert.equal(m.totalTax, 21285);
+  assert.equal(m.totalNet, 623715);
+});
+
+test("날짜별 단가 + 야근: 250,000 + 2시간 × 44,000 = 338,000 → 세금 11,154 / 실수령 326,846", () => {
+  const p = dayPay(1, 250000, 2, 44000);
+  assert.equal(p.gross, 338000);
+  assert.equal(taxOf(p.gross), 11154);
+  assert.equal(p.gross - taxOf(p.gross), 326846);
+});
+
+import { dailyTaxOf, insuranceOf, taxForSite } from "../src/calc.js";
+
+test("일용직 세금: (일급−150,000)×2.7% + 지방소득세 10%, 소득세 1,000원 미만은 0", () => {
+  assert.equal(dailyTaxOf(150000), 0); // 15만원 이하
+  assert.equal(dailyTaxOf(180000), 0); // 30,000×2.7% = 810 → 소액부징수
+  assert.equal(dailyTaxOf(187000), 0); // 37,000×2.7% = 999 → 소액부징수
+  assert.equal(dailyTaxOf(188000), 1128); // 38,000×2.7% = 1,026 + 지방세 102
+  assert.equal(dailyTaxOf(200000), 1485); // 1,350 + 135
+  assert.equal(dailyTaxOf(210000), 1782); // 1,620 + 162
+  assert.equal(dailyTaxOf(240000), 2673); // 2,430 + 243
+});
+
+test("4대보험(2026 근로자): 100만원 → 연금 47,500 + 건강 35,950 + 요양 4,724 + 고용 9,000 = 97,174", () => {
+  const r = insuranceOf(1000000);
+  assert.deepEqual([r.pension, r.health, r.care, r.employ, r.total], [47500, 35950, 4724, 9000, 97174]);
+  const r2 = insuranceOf(1575000);
+  assert.deepEqual([r2.pension, r2.health, r2.care, r2.employ, r2.total], [74813, 56621, 7440, 14175, 153049]);
+});
+
+test("세금 종류별 공제: 직접 10%, 없음, 일용직은 날마다 따로", () => {
+  assert.equal(taxForSite({ taxType: "custom", taxPct: 10 }, [1000000]), 100000);
+  assert.equal(taxForSite({ taxType: "none" }, [1000000]), 0);
+  assert.equal(taxForSite({ taxType: "free" }, [1000000]), 33000);
+  // 240,000 + 210,000 + 150,000 → 2,673 + 1,782 + 0
+  assert.equal(taxForSite({ taxType: "daily" }, [240000, 210000, 150000]), 4455);
+});
+
+test("월 집계: 일용직 현장 — 지급 600,000, 세금 4,455, 실수령 595,545", () => {
+  const sites = [{ id: "d", name: "D", abbr: "D", rate: 240000, color: "#000", taxType: "daily" }];
+  const workUnits = {
+    "2026-12-01": { siteId: "d", value: 1 }, // 240,000
+    "2026-12-02": { siteId: "d", value: 1, rate: 210000 }, // 210,000
+    "2026-12-03": { siteId: "d", value: 1, rate: 150000 }, // 150,000
+  };
+  const m = computeMonth({ year: 2026, month: 11, sites, workUnits, offDays: {}, expenses: {}, expenseTypeIds: [], offTypeIds: [] });
+  assert.equal(m.totalGross, 600000);
+  assert.equal(m.totalTax, 4455);
+  assert.equal(m.totalNet, 595545);
+});
+
+test("하루에 두 현장: A 1공수(210,000) + B 0.5공수×240,000(120,000) → 각 현장 세금 6,930 / 3,960, 합계 330,000 / 10,890 / 319,110", () => {
+  const sites = [
+    { id: "a", name: "A", abbr: "A", rate: 210000, color: "#000" },
+    { id: "b", name: "B", abbr: "B", rate: 240000, color: "#111" },
+  ];
+  const workUnits = { "2026-12-01": { siteId: "a", value: 1, more: [{ siteId: "b", value: 0.5 }] } };
+  const m = computeMonth({ year: 2026, month: 11, sites, workUnits, offDays: {}, expenses: {}, expenseTypeIds: [], offTypeIds: [] });
+  assert.equal(m.totalDays, 2);
+  assert.equal(m.totalUnits, 1.5);
+  assert.equal(m.totalGross, 330000);
+  assert.equal(m.totalTax, 10890);
+  assert.equal(m.totalNet, 319110);
+  assert.equal(m.entries.length, 2);
+});
+
+test("수금/미수금: 2일 중 1일만 받음 → 미수 지급 210,000, 예상 미수 실수령 203,070", () => {
+  const sites = [{ id: "a", name: "A", abbr: "A", rate: 210000, color: "#000" }];
+  const workUnits = {
+    "2026-12-01": { siteId: "a", value: 1, paid: true },
+    "2026-12-02": { siteId: "a", value: 1 },
+  };
+  const m = computeMonth({ year: 2026, month: 11, sites, workUnits, offDays: {}, expenses: {}, expenseTypeIds: [], offTypeIds: [] });
+  assert.equal(m.totalPaidGross, 210000);
+  assert.equal(m.totalUnpaidGross, 210000);
+  assert.equal(m.totalUnpaidNet, 203070); // 210,000 − 6,930
+});
+
+test("추가 수입은 경비가 아니라 수입: 실수령 406,140 + 수입 50,000 − 경비 30,000 = 순수익 426,140", () => {
+  const sites = [{ id: "a", name: "A", abbr: "A", rate: 210000, color: "#000" }];
+  const workUnits = { "2026-12-01": { siteId: "a", value: 1 }, "2026-12-02": { siteId: "a", value: 1 } };
+  const expenses = {
+    "2026-12-01": [
+      { id: "i1", type: "other", amount: 50000, income: true, siteId: "a" },
+      { id: "x1", type: "other", amount: 30000, siteId: "a" },
+    ],
+  };
+  const m = computeMonth({ year: 2026, month: 11, sites, workUnits, offDays: {}, expenses, expenseTypeIds: ["other"], offTypeIds: [] });
+  assert.equal(m.totalNet, 406140); // 420,000 − 13,860
+  assert.equal(m.totalIncome, 50000);
+  assert.equal(m.totalExpenses, 30000);
+  assert.equal(m.finalProfit, 426140);
+});
