@@ -81,6 +81,10 @@ const isWkExtra = (id, k) => id === `wk-extra-${k}` || id.startsWith(`wk-extra-$
 const EXTRA_SUGGEST = ["주유비", "택시비", "톨비", "주차비", "물품구입", "잡비"];
 const EMPTY_EXTRA = () => [{ label: "", amount: "" }];
 
+// 공수별 색: 0.5 초록, 1 파랑, 1.5 주황, 2 빨강, 그 밖은 보라
+const unitColor = (v) =>
+  v === 0.5 ? "#1f9d74" : v === 1 ? "#2f80d1" : v === 1.5 ? "#e08a12" : v === 2 ? "#d8264d" : "#8b3fd9";
+
 const PALETTE = [
   "#2563eb",
   "#e5352b",
@@ -1023,13 +1027,6 @@ export default function App() {
                   const hasWork = dayEntries.length > 0;
                   const hasOff = !!off && !hasWork;
                   const hasExp = expenseTotal > 0;
-                  const dayTotal = dayEntries.reduce((sum, e) => {
-                    const st = siteById[e.siteId];
-                    return (
-                      sum +
-                      dayPay(e.value, Number(e.rate) > 0 ? e.rate : st.rate, Number(e.otHours) || 0, st.otRate).gross
-                    );
-                  }, 0);
 
                   const dayColor = dow === 0 ? C.sun : dow === 6 ? C.sat : C.ink;
                   return (
@@ -1048,7 +1045,10 @@ export default function App() {
                         zIndex: isToday ? 1 : 0,
                       }}
                     >
-                      <span className="flex items-center justify-between" style={{ padding: "0 2px" }}>
+                      <span
+                        className="flex items-center justify-center relative"
+                        style={{ padding: "0 2px 2px", borderBottom: `1px solid ${C.gridLine}`, marginBottom: 1 }}
+                      >
                         <span
                           className="num leading-none"
                           style={{
@@ -1060,63 +1060,48 @@ export default function App() {
                         >
                           {d.getDate()}
                         </span>
-                        {dayEntries.length > 1 && (
-                          <span
-                            className="num"
-                            style={{
-                              fontSize: 9,
-                              fontWeight: 800,
-                              lineHeight: "13px",
-                              padding: "0 4px",
-                              borderRadius: 7,
-                              background: C.accent,
-                              color: "#fff",
-                            }}
-                          >
-                            +{dayEntries.length - 1}
-                          </span>
-                        )}
                       </span>
                       {dayEntries.map((e, ei) => {
                         const st = siteById[e.siteId];
+                        const uc = unitColor(e.value);
                         return (
                           <span
                             key={ei}
-                            className="flex flex-col w-full overflow-hidden"
+                            className="relative flex items-center justify-center w-full overflow-hidden"
                             style={{
-                              background: tint(st.color, 0.14),
-                              borderLeft: `3px solid ${st.color}`,
+                              flex: 1,
+                              minHeight: dayEntries.length > 1 ? 40 : 70,
+                              background: tint(uc, 0.08),
                               borderRadius: 4,
-                              padding: "1px 2px 2px 3px",
                             }}
                           >
                             <span
-                              className="num whitespace-nowrap"
-                              style={{ fontSize: 13, lineHeight: "16px", fontWeight: 900, color: st.color }}
+                              className="num absolute"
+                              style={{
+                                left: 0,
+                                right: 0,
+                                top: "50%",
+                                transform: "translateY(-50%)",
+                                textAlign: "center",
+                                fontSize: String(e.value).length > 1 ? (dayEntries.length > 1 ? 18 : 24) : dayEntries.length > 1 ? 30 : 44,
+                                lineHeight: 1,
+                                fontWeight: 800,
+                                color: uc,
+                                opacity: 0.3,
+                                letterSpacing: "-1px",
+                                pointerEvents: "none",
+                              }}
                             >
                               {fmtUnits(e.value)}
-                              {Number(e.otHours) > 0 && (
-                                <span style={{ fontSize: 9, fontWeight: 700, marginLeft: 1 }}>+{e.otHours}h</span>
-                              )}
-                              {trackPaid && (
-                                <span
-                                  style={{
-                                    fontSize: 8,
-                                    fontWeight: 800,
-                                    marginLeft: 2,
-                                    color: e.paid ? C.green : C.sun,
-                                  }}
-                                >
-                                  {e.paid ? "✓" : "미"}
-                                </span>
-                              )}
                             </span>
                             <span
+                              className="relative text-center"
                               style={{
                                 fontSize: 9,
                                 lineHeight: "11px",
-                                fontWeight: 700,
+                                fontWeight: 400,
                                 color: C.ink,
+                                padding: "0 1px",
                                 overflowWrap: "anywhere",
                                 wordBreak: "break-all",
                                 display: "-webkit-box",
@@ -1126,18 +1111,18 @@ export default function App() {
                               }}
                             >
                               {st.name}
+                              {Number(e.otHours) > 0 && (
+                                <span className="num" style={{ fontSize: 8, color: uc, fontWeight: 700 }}> +{e.otHours}h</span>
+                              )}
+                              {trackPaid && (
+                                <span style={{ fontSize: 8, fontWeight: 800, color: e.paid ? C.green : C.sun }}>
+                                  {e.paid ? " ✓" : " 미"}
+                                </span>
+                              )}
                             </span>
                           </span>
                         );
                       })}
-                      {hasWork && (
-                        <span
-                          className="num whitespace-nowrap text-right"
-                          style={{ fontSize: 10, lineHeight: "12px", color: C.inkSoft, letterSpacing: "-0.4px", padding: "0 2px" }}
-                        >
-                          {won(dayTotal)}
-                        </span>
-                      )}
                       {hasOff && !hasWork && offType && (
                         <span
                           className="whitespace-nowrap text-center"
@@ -4907,7 +4892,7 @@ function DataModal({
             <FileSpreadsheet size={16} /> 연간 요약 · 엑셀(CSV) 내보내기
           </button>
           <p className="text-[11px] text-center" style={{ color: C.muted }}>
-            오늘도 우쭈쭈 v1.5
+            오늘도 우쭈쭈 v1.7
           </p>
         </div>
       )}
