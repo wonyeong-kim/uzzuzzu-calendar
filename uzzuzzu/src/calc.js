@@ -212,9 +212,14 @@ export function computeMonth({
     if (!Array.isArray(list)) continue;
     const d = parseKey(k);
     if (!inMonth(d)) continue;
-    for (const item of list) {
+    for (let item of list) {
       if (!item || typeof item.amount !== "number" || !(item.amount > 0)) continue;
       const amount = toInt(item.amount);
+      // 식대를 회사에서 받는 현장: 식대 기록을 경비가 아니라 추가 수입으로 본다 (세금 없음)
+      const mealSite = item.siteId ? siteById[item.siteId] : null;
+      if (typeof item.id === "string" && item.id.startsWith("wk-meal-") && mealSite && mealSite.mealIncome === true) {
+        item = { ...item, income: true, otherLabel: item.otherLabel || "식대" };
+      }
       if (item.income === true) {
         // 추가 수입: 경비가 아니라 수입으로 더한다 (세금 계산에는 넣지 않는다)
         totalIncome += amount;

@@ -115,17 +115,17 @@ const EXPENSE_TYPES = [
 ];
 
 const C = {
-  bg: "#eef3fb",
-  surface: "#f1f5fb",
+  bg: "#f8f9fb",
+  surface: "#f5f6f8",
   card: "#ffffff",
   ink: "#111827",
   inkSoft: "#374151",
   muted: "#586172",
-  border: "#d5dce8",
-  borderSoft: "#e3e8f0",
-  gridLine: "#c9d3e3",
-  gridHead: "#e6edf9",
-  gridEmpty: "#f4f6fa",
+  border: "#dde1e8",
+  borderSoft: "#eceff3",
+  gridLine: "#dde2ea",
+  gridHead: "#f2f4f8",
+  gridEmpty: "#fafbfc",
   accent: "#2563eb",
   accentSoft: "#e5eefe",
   accentDark: "#1747b3",
@@ -227,7 +227,7 @@ export default function App() {
     const link = document.createElement("link");
     link.rel = "stylesheet";
     link.href =
-      "https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap";
+      "https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;700;900&display=swap";
     document.head.appendChild(link);
     return () => {
       try {
@@ -762,6 +762,8 @@ export default function App() {
     setDraftMore((prev) => [...prev, { siteId: other?.id || null, value: "", ot: 0, rate: "", paid: false }]);
   };
   const previewMeal = Math.round(Number(draftMeal)) || 0;
+  const mealIsIncome = !!(draftSite && draftSite.mealIncome === true);
+  const previewMealIncome = mealIsIncome ? previewMeal : 0;
   const previewExtra = draftExtras.reduce((sum, e) => sum + (Math.round(Number(e.amount)) || 0), 0);
   const setExtraField = (i, field, value) =>
     setDraftExtras((prev) => prev.map((e, idx) => (idx === i ? { ...e, [field]: value } : e)));
@@ -1007,7 +1009,7 @@ export default function App() {
 
               <div className="grid" style={{ gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 1, background: C.gridLine, marginTop: 1 }}>
                 {cells.map((d, i) => {
-                  if (!d) return <div key={i} style={{ background: C.gridEmpty, minHeight: 96 }} />;
+                  if (!d) return <div key={i} style={{ background: C.gridEmpty, minHeight: 60 }} />;
                   const k = dateKey(d);
                   const entry = workUnits[k];
                   const dayEntries = [entry, ...(entry && Array.isArray(entry.more) ? entry.more : [])].filter(
@@ -1036,7 +1038,7 @@ export default function App() {
                       aria-label={`${d.getMonth() + 1}월 ${d.getDate()}일`}
                       className="flex flex-col items-stretch relative text-left"
                       style={{
-                        minHeight: 96,
+                        minHeight: 60,
                         padding: "3px 2px 3px",
                         gap: 2,
                         background: hasOff && offType ? tint(offType.color, 0.1) : C.card,
@@ -1070,8 +1072,8 @@ export default function App() {
                             className="relative flex items-center justify-center w-full overflow-hidden"
                             style={{
                               flex: 1,
-                              minHeight: dayEntries.length > 1 ? 40 : 70,
-                              background: tint(uc, 0.08),
+                              minHeight: dayEntries.length > 1 ? 24 : 34,
+                              background: tint(uc, 0.04),
                               borderRadius: 4,
                             }}
                           >
@@ -1083,11 +1085,11 @@ export default function App() {
                                 top: "50%",
                                 transform: "translateY(-50%)",
                                 textAlign: "center",
-                                fontSize: String(e.value).length > 1 ? (dayEntries.length > 1 ? 18 : 24) : dayEntries.length > 1 ? 30 : 44,
+                                fontSize: dayEntries.length > 1 ? 16 : 22,
                                 lineHeight: 1,
-                                fontWeight: 800,
+                                fontWeight: 500,
                                 color: uc,
-                                opacity: 0.3,
+                                opacity: 0.45,
                                 letterSpacing: "-1px",
                                 pointerEvents: "none",
                               }}
@@ -1097,16 +1099,13 @@ export default function App() {
                             <span
                               className="relative text-center"
                               style={{
-                                fontSize: 9,
-                                lineHeight: "11px",
-                                fontWeight: 400,
-                                color: C.ink,
+                                fontSize: 7,
+                                lineHeight: "9px",
+                                fontWeight: 300,
+                                color: "#4b5563",
                                 padding: "0 1px",
-                                overflowWrap: "anywhere",
-                                wordBreak: "break-all",
-                                display: "-webkit-box",
-                                WebkitLineClamp: 2,
-                                WebkitBoxOrient: "vertical",
+                                whiteSpace: "nowrap",
+                                letterSpacing: "-0.4px",
                                 overflow: "hidden",
                               }}
                             >
@@ -1825,7 +1824,7 @@ export default function App() {
                       setSelectedKey(null);
                       setEditingSite("new");
                     }}
-                    className="px-4 py-2.5 rounded-lg text-sm font-semibold"
+                    className="px-4 py-1.5 rounded-lg text-sm font-semibold"
                     style={{ background: C.accent, color: "#fff" }}
                   >
                     현장 추가하기
@@ -1964,7 +1963,7 @@ export default function App() {
                       value={inputValue}
                       onChange={(e) => setInputValue(e.target.value)}
                       placeholder="예: 1.5"
-                      className="w-full px-3 py-3 rounded-lg text-lg num"
+                      className="w-full px-3 py-2 rounded-lg text-lg num"
                       style={{
                         background: C.surface,
                         border: `1px solid ${C.border}`,
@@ -2015,7 +2014,7 @@ export default function App() {
                             key={d}
                             type="button"
                             onClick={() => setDraftRate(String(Math.max(0, Math.round(Number(effectiveRate)) + d)))}
-                            className="py-2.5 rounded-xl text-sm num"
+                            className="py-1.5 rounded-xl text-sm num"
                             style={{ background: C.surface, color: C.inkSoft, border: `1px solid ${C.border}`, fontWeight: 600 }}
                           >
                             {d > 0 ? "+" : "−"}
@@ -2031,7 +2030,7 @@ export default function App() {
                         onChange={(e) => setDraftRate(e.target.value)}
                         placeholder={`직접 입력 (비우면 ${won(draftSite.rate)}원)`}
                         aria-label="이날 단가 직접 입력"
-                        className="w-full px-3 py-2.5 rounded-lg text-sm num mt-2"
+                        className="w-full px-3 py-1.5 rounded-lg text-sm num mt-2"
                         style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.ink }}
                       />
                     </div>
@@ -2049,7 +2048,7 @@ export default function App() {
                           <button
                             key={h}
                             onClick={() => setDraftOt(h)}
-                            className="py-2.5 rounded-lg num leading-tight"
+                            className="py-1.5 rounded-lg num leading-tight"
                             style={{
                               background: active ? C.orange : C.surface,
                               color: active ? "#fff" : C.ink,
@@ -2073,7 +2072,7 @@ export default function App() {
 
                   {/* 수금 */}
                   <label
-                    className="mb-4 flex items-center gap-2 px-3 py-2.5 rounded-lg cursor-pointer"
+                    className="mb-4 flex items-center gap-2 px-3 py-1.5 rounded-lg cursor-pointer"
                     style={{ background: draftPaid ? C.greenSoft : C.surface, border: `1px solid ${draftPaid ? C.green : C.border}` }}
                   >
                     <input
@@ -2194,7 +2193,7 @@ export default function App() {
                     type="button"
                     onClick={addMore}
                     disabled={sites.length === 0}
-                    className="mb-4 w-full flex items-center justify-center gap-1 px-3 py-2.5 rounded-lg text-sm"
+                    className="mb-4 w-full flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-sm"
                     style={{ color: C.accent, border: `1.5px dashed ${C.accent}`, fontWeight: 700 }}
                   >
                     <Plus size={14} /> 같은 날 다른 현장 추가 (투잡)
@@ -2221,7 +2220,7 @@ export default function App() {
                           value={draftMeal}
                           onChange={(e) => setDraftMeal(e.target.value)}
                           placeholder="예: 40000"
-                          className="flex-1 min-w-0 px-3 py-2.5 rounded-lg text-sm num"
+                          className="flex-1 min-w-0 px-3 py-1.5 rounded-lg text-sm num"
                           style={{
                             background: C.surface,
                             border: `1px solid ${C.border}`,
@@ -2250,7 +2249,7 @@ export default function App() {
                             placeholder="항목 (예: 주유비)"
                             maxLength={20}
                             aria-label={`추가경비 ${i + 1} 항목명`}
-                            className="px-3 py-2.5 rounded-lg text-sm"
+                            className="px-3 py-1.5 rounded-lg text-sm"
                             style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.ink, width: "36%", minWidth: 0 }}
                           />
                           <input
@@ -2262,7 +2261,7 @@ export default function App() {
                             onChange={(e) => setExtraField(i, "amount", e.target.value)}
                             placeholder="금액"
                             aria-label={`추가경비 ${i + 1} 금액`}
-                            className="flex-1 min-w-0 px-3 py-2.5 rounded-lg text-sm num"
+                            className="flex-1 min-w-0 px-3 py-1.5 rounded-lg text-sm num"
                             style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.ink }}
                           />
                           <button
@@ -2313,7 +2312,7 @@ export default function App() {
                             placeholder="항목 (예: 일비)"
                             maxLength={20}
                             aria-label={`추가수입 ${i + 1} 항목명`}
-                            className="px-3 py-2.5 rounded-lg text-sm"
+                            className="px-3 py-1.5 rounded-lg text-sm"
                             style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.ink, width: "36%", minWidth: 0 }}
                           />
                           <input
@@ -2325,7 +2324,7 @@ export default function App() {
                             onChange={(e) => setIncomeField(i, "amount", e.target.value)}
                             placeholder="금액"
                             aria-label={`추가수입 ${i + 1} 금액`}
-                            className="flex-1 min-w-0 px-3 py-2.5 rounded-lg text-sm num"
+                            className="flex-1 min-w-0 px-3 py-1.5 rounded-lg text-sm num"
                             style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.ink }}
                           />
                           <button
@@ -2358,7 +2357,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  {Number.isFinite(previewValue) && previewValue > 0 && draftSite && (
+                  {draftSite && ((Number.isFinite(previewValue) && previewValue > 0) || previewIncome > 0 || previewMealIncome > 0) && (
                     <div
                       className="mb-4 p-3 rounded-lg space-y-1.5"
                       style={{
@@ -2366,6 +2365,7 @@ export default function App() {
                         border: `1px dashed ${tint(draftSite.color, 0.3)}`,
                       }}
                     >
+                      {previewGross > 0 && (<>
                       <div className="flex justify-between text-xs">
                         <span style={{ color: C.muted }}>
                           {draftSite.name} × {fmtUnits(previewValue)}공수
@@ -2407,13 +2407,37 @@ export default function App() {
                           {won(previewNet)}원
                         </span>
                       </div>
-                      {previewMeal + previewExtra > 0 && (
+                      </>)}
+                      {previewMealIncome > 0 && (
+                        <div className="flex justify-between text-xs">
+                          <span style={{ color: C.green }}>식대 (받는 돈 · 세금 없음)</span>
+                          <span className="num" style={{ color: C.green }}>+{won(previewMealIncome)}원</span>
+                        </div>
+                      )}
+                      {previewIncome > 0 && (
+                        <div className="flex justify-between text-xs">
+                          <span style={{ color: C.green }}>추가 수입 (세금 없음)</span>
+                          <span className="num" style={{ color: C.green }}>+{won(previewIncome)}원</span>
+                        </div>
+                      )}
+                      {previewNet + previewMealIncome + previewIncome > 0 && (previewMealIncome > 0 || previewIncome > 0) && (
+                        <div
+                          className="flex justify-between text-sm pt-1.5"
+                          style={{ borderTop: `1px dashed ${tint(draftSite.color, 0.3)}` }}
+                        >
+                          <span style={{ color: C.accent, fontWeight: 800 }}>내가 받는 돈</span>
+                          <span className="num" style={{ color: C.accent, fontWeight: 800 }}>
+                            {won(previewNet + previewMealIncome + previewIncome)}원
+                          </span>
+                        </div>
+                      )}
+                      {(previewMealIncome > 0 ? 0 : previewMeal) + previewExtra > 0 && (
                         <div className="flex justify-between text-xs">
                           <span style={{ color: C.orange }}>
                             식대·추가경비 (경비로 기록)
                           </span>
                           <span className="num" style={{ color: C.orange }}>
-                            {won(previewMeal + previewExtra)}원
+                            {won((previewMealIncome > 0 ? 0 : previewMeal) + previewExtra)}원
                           </span>
                         </div>
                       )}
@@ -2424,7 +2448,7 @@ export default function App() {
                     {selectedEntry && (
                       <button
                         onClick={deleteDay}
-                        className="flex items-center justify-center gap-1.5 px-4 py-3 rounded-lg text-sm"
+                        className="flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-sm"
                         style={{
                           background: C.surface,
                           color: C.muted,
@@ -2437,7 +2461,7 @@ export default function App() {
                     <button
                       onClick={saveDay}
                       disabled={!draftSiteId}
-                      className="flex-1 py-3 rounded-lg text-sm font-semibold"
+                      className="flex-1 py-2 rounded-lg text-sm font-semibold"
                       style={{
                         background: draftSiteId ? C.accent : C.border,
                         color: "#fff",
@@ -3202,6 +3226,7 @@ function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
   const [abbr, setAbbr] = useState(site?.abbr || "");
   const [rate, setRate] = useState(site?.rate ? String(site.rate) : "200000");
   const [otRate, setOtRate] = useState(site?.otRate ? String(site.otRate) : "");
+  const [mealIncome, setMealIncome] = useState(site?.mealIncome === true);
   const [mealDefault, setMealDefault] = useState(
     site?.mealDefault ? String(site.mealDefault) : ""
   );
@@ -3237,6 +3262,7 @@ function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
       rate: Number(rate),
       otRate: Number(otRate) > 0 ? Math.round(Number(otRate)) : 0,
       mealDefault: Number(mealDefault) > 0 ? Math.round(Number(mealDefault)) : 0,
+      mealIncome,
       color,
       manager: manager.trim(),
       phone: phone.trim(),
@@ -3412,6 +3438,16 @@ function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
           <p className="text-[11px] mt-1" style={{ color: C.muted }}>
             넣어두면 이 현장 공수를 입력할 때 식대 칸이 자동으로 채워져요.
           </p>
+          <label className="flex items-center gap-2 mt-2 text-sm" style={{ color: C.inkSoft, fontWeight: 600 }}>
+            <input
+              type="checkbox"
+              checked={mealIncome}
+              onChange={(e) => setMealIncome(e.target.checked)}
+              aria-label="식대는 회사에서 받는 돈"
+              style={{ width: 18, height: 18, accentColor: C.green }}
+            />
+            식대는 회사에서 받는 돈 (수입으로 더함 · 세금 없음)
+          </label>
         </div>
 
 
@@ -4892,7 +4928,7 @@ function DataModal({
             <FileSpreadsheet size={16} /> 연간 요약 · 엑셀(CSV) 내보내기
           </button>
           <p className="text-[11px] text-center" style={{ color: C.muted }}>
-            오늘도 우쭈쭈 v1.7
+            오늘도 우쭈쭈 v1.10
           </p>
         </div>
       )}
