@@ -217,7 +217,7 @@ export function computeMonth({
       const amount = toInt(item.amount);
       // 식대를 회사에서 받는 현장: 식대 기록을 경비가 아니라 추가 수입으로 본다 (세금 없음)
       const mealSite = item.siteId ? siteById[item.siteId] : null;
-      if (typeof item.id === "string" && item.id.startsWith("wk-meal-") && mealSite && mealSite.mealIncome === true) {
+      if (typeof item.id === "string" && item.id.startsWith("wk-meal-") && mealSite && mealSite.mealIncome !== false) {
         item = { ...item, income: true, otherLabel: item.otherLabel || "식대" };
       }
       if (item.income === true) {

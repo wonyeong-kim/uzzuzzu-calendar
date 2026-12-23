@@ -266,10 +266,22 @@ test("랜싱: 일당 300,000 + 야근 2h×40,000 + 식대 40,000(받는 돈) →
 });
 
 test("식대 받는 돈 옵션이 꺼진 현장은 식대가 경비: 367,460 − 40,000 = 327,460", () => {
-  const sites = [{ id: "l", name: "랜싱", abbr: "랜", rate: 300000, otRate: 40000, color: "#000" }];
+  const sites = [{ id: "l", name: "랜싱", abbr: "랜", rate: 300000, otRate: 40000, color: "#000", mealIncome: false }];
   const workUnits = { "2026-12-23": { siteId: "l", value: 1, otHours: 2 } };
   const expenses = { "2026-12-23": [{ id: "wk-meal-2026-12-23", type: "meal", amount: 40000, siteId: "l" }] };
   const m = computeMonth({ year: 2026, month: 11, sites, workUnits, offDays: {}, expenses, expenseTypeIds: ["meal"], offTypeIds: [] });
   assert.equal(m.totalExpenses, 40000);
   assert.equal(m.finalProfit, 327460);
+});
+
+test("랜싱 기본(옵션 미설정): 1공수 300,000 + 식대 40,000 → 지급 340,000, 세금 9,900(일당만), 내가 받는 돈 330,100", () => {
+  const sites = [{ id: "l", name: "랜싱", abbr: "랜", rate: 300000, otRate: 40000, color: "#000" }];
+  const workUnits = { "2026-12-23": { siteId: "l", value: 1 } };
+  const expenses = { "2026-12-23": [{ id: "wk-meal-2026-12-23", type: "meal", amount: 40000, siteId: "l" }] };
+  const m = computeMonth({ year: 2026, month: 11, sites, workUnits, offDays: {}, expenses, expenseTypeIds: ["meal"], offTypeIds: [] });
+  assert.equal(m.totalGross, 300000);
+  assert.equal(m.totalTax, 9900);
+  assert.equal(m.totalExpenses, 0);
+  assert.equal(m.totalIncome, 40000);
+  assert.equal(m.finalProfit, 330100); // 290,100 + 40,000
 });

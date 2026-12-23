@@ -762,7 +762,7 @@ export default function App() {
     setDraftMore((prev) => [...prev, { siteId: other?.id || null, value: "", ot: 0, rate: "", paid: false }]);
   };
   const previewMeal = Math.round(Number(draftMeal)) || 0;
-  const mealIsIncome = !!(draftSite && draftSite.mealIncome === true);
+  const mealIsIncome = !!(draftSite && draftSite.mealIncome !== false);
   const previewMealIncome = mealIsIncome ? previewMeal : 0;
   const previewExtra = draftExtras.reduce((sum, e) => sum + (Math.round(Number(e.amount)) || 0), 0);
   const setExtraField = (i, field, value) =>
@@ -1099,8 +1099,8 @@ export default function App() {
                             <span
                               className="relative text-center"
                               style={{
-                                fontSize: 7,
-                                lineHeight: "9px",
+                                fontSize: 8,
+                                lineHeight: "10px",
                                 fontWeight: 300,
                                 color: "#4b5563",
                                 padding: "0 1px",
@@ -2468,7 +2468,7 @@ export default function App() {
                         opacity: draftSiteId ? 1 : 0.6,
                       }}
                     >
-                      {previewAllGross > 0 ? `저장 (지급 ${won(previewAllGross)}원)` : "저장"}
+                      {previewAllGross + previewMealIncome + previewIncome > 0 ? `저장 (지급 ${won(previewAllGross + previewMealIncome + previewIncome)}원)` : "저장"}
                     </button>
                   </div>
                 </>
@@ -3226,7 +3226,7 @@ function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
   const [abbr, setAbbr] = useState(site?.abbr || "");
   const [rate, setRate] = useState(site?.rate ? String(site.rate) : "200000");
   const [otRate, setOtRate] = useState(site?.otRate ? String(site.otRate) : "");
-  const [mealIncome, setMealIncome] = useState(site?.mealIncome === true);
+  const [mealIncome, setMealIncome] = useState(site?.mealIncome !== false);
   const [mealDefault, setMealDefault] = useState(
     site?.mealDefault ? String(site.mealDefault) : ""
   );
@@ -3446,7 +3446,7 @@ function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
               aria-label="식대는 회사에서 받는 돈"
               style={{ width: 18, height: 18, accentColor: C.green }}
             />
-            식대는 회사에서 받는 돈 (수입으로 더함 · 세금 없음)
+            식대는 회사에서 받는 돈 (지급액에 더함 · 세금 없음)
           </label>
         </div>
 
@@ -4928,7 +4928,7 @@ function DataModal({
             <FileSpreadsheet size={16} /> 연간 요약 · 엑셀(CSV) 내보내기
           </button>
           <p className="text-[11px] text-center" style={{ color: C.muted }}>
-            오늘도 우쭈쭈 v1.10
+            오늘도 우쭈쭈 v1.11
           </p>
         </div>
       )}
