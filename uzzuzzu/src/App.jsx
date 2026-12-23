@@ -26,6 +26,8 @@ import {
   FileSpreadsheet,
   Share2,
   RotateCcw,
+  Camera,
+  Image as ImageIcon,
 } from "lucide-react";
 import {
   computeMonth,
@@ -58,6 +60,7 @@ import {
   savePreRestoreSnapshot,
   getPreRestoreSnapshot,
 } from "./store.js";
+import { PHOTO_KINDS, bizDigits, formatBizNo, isValidBizNo, shrinkPhoto } from "./company.js";
 
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 const QUICK_VALUES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
@@ -170,6 +173,7 @@ export default function App() {
   const today = new Date();
   const [cursor, setCursor] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
   const [sites, setSites] = useState([]);
+  const [sitePhotos, setSitePhotos] = useState({}); // { siteId: {face, card} } 업체 담당자 사진·명함
   const [workUnits, setWorkUnits] = useState({}); // { dateKey: {siteId, value} }
   const [offDays, setOffDays] = useState({}); // { dateKey: {type, memo} }
   const [expenses, setExpenses] = useState({}); // { dateKey: [{id, type, amount, memo, siteId|null}] }
@@ -258,6 +262,7 @@ export default function App() {
     }
 
     setSites(loadedSites || []);
+    setSitePhotos(data.sitePhotos || {});
     setWorkUnits(data.workUnits || {});
     setOffDays(data.offDays || {});
     setExpenses(data.expenses || {});
@@ -280,6 +285,7 @@ export default function App() {
     setSaveFailed(failedRef.current.size > 0);
   };
   useEffect(() => persist("sites", sites), [sites, loaded]);
+  useEffect(() => persist("sitePhotos", sitePhotos), [sitePhotos, loaded]);
   useEffect(() => persist("workUnits", workUnits), [workUnits, loaded]);
   useEffect(() => persist("offDays", offDays), [offDays, loaded]);
   useEffect(() => persist("expenses", expenses), [expenses, loaded]);
@@ -290,7 +296,8 @@ export default function App() {
 
   // 일괄 변경: 적용 전 상태를 '복원 전' 스냅샷으로 남겨 되돌릴 수 있게 한다
   const applyBulk = (keys, ch) => {
-    savePreRestoreSnapshot(buildBackup(currentData()));
+    // 일괄 변경은 사진을 건드리지 않으므로 사진은 빼고 보관한다 (없으면 되돌릴 때 지금 사진 유지)
+    savePreRestoreSnapshot(buildBackup({ ...currentData(), sitePhotos: undefined }));
     setWorkUnits((prev) => {
       const next = { ...prev };
       for (const k of keys) {
@@ -343,16 +350,20 @@ export default function App() {
     Date.now() > snoozeUntil &&
     (lastBackup === 0 || Date.now() - lastBackup >= 30 * 86400000);
 
-  const currentData = () => ({ sites, workUnits, offDays, expenses, workers, teamWork, dailyReports, taxSettings });
+  const currentData = () => ({ sites, sitePhotos, workUnits, offDays, expenses, workers, teamWork, dailyReports, taxSettings });
 
   // 백업 파일로 복원: 복원 직전 데이터는 따로 보관해 두었다가 되돌릴 수 있게 한다
   const restoreData = (data) => {
-    savePreRestoreSnapshot(buildBackup(currentData()));
+    // 사진까지 보관할 공간이 없으면 사진만 빼고라도 기록은 보관한다
+    if (!savePreRestoreSnapshot(buildBackup(currentData()))) {
+      savePreRestoreSnapshot(buildBackup({ ...currentData(), sitePhotos: undefined }));
+    }
     blockedRef.current.clear();
     failedRef.current.clear();
     setSaveFailed(false);
     setLoadIssues([]);
     setSites(data.sites);
+    if (data.sitePhotos) setSitePhotos(data.sitePhotos); // 사진이 없던 예전 백업이면 지금 사진을 유지
     setWorkUnits(data.workUnits);
     setOffDays(data.offDays);
     setExpenses(data.expenses);
@@ -667,6 +678,10 @@ export default function App() {
       return next;
     });
     setSites((prev) => prev.filter((s) => s.id !== siteId));
+    setSitePhotos((prev) => {
+      const { [siteId]: _gone, ...rest } = prev;
+      return rest;
+    });
   };
 
   const entriesCountForSite = (siteId) =>
@@ -1314,6 +1329,13 @@ export default function App() {
                           1공수 {won(p.site.rate)}원
                         </span>
                       </div>
+                      {(p.site.company || p.site.bizNo) && (
+                        <div className="flex flex-wrap items-center gap-x-1.5 text-xs mb-1.5" style={{ color: C.inkSoft }}>
+                          <Building2 size={12} className="shrink-0" />
+                          {p.site.company && <span style={{ fontWeight: 700 }}>{p.site.company}</span>}
+                          {p.site.bizNo && <span className="num">{formatBizNo(p.site.bizNo)}</span>}
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
                         <span
                           className="text-[10px] px-1.5 rounded-full"
@@ -2747,6 +2769,11 @@ export default function App() {
                       <div className="text-xs num" style={{ color: C.muted }}>
                         1공수 {won(s.rate)}원 {count > 0 && `· ${count}건 기록`}
                       </div>
+                      {s.company && (
+                        <div className="text-xs truncate" style={{ color: C.inkSoft }}>
+                          {s.company}
+                        </div>
+                      )}
                     </div>
                     <button
                       onClick={() => setEditingSite(s)}
@@ -2803,8 +2830,13 @@ export default function App() {
         <SiteEditModal
           site={editingSite === "new" ? null : editingSite}
           onClose={() => setEditingSite(null)}
-          onSave={(s) => {
+          photos={editingSite === "new" ? null : sitePhotos[editingSite.id]}
+          onSave={(s, photos) => {
             upsertSite(s);
+            setSitePhotos((prev) => {
+              const { [s.id]: _old, ...rest } = prev;
+              return Object.keys(photos).length ? { ...rest, [s.id]: photos } : rest;
+            });
             setEditingSite(null);
           }}
           existingColors={sites.map((s) => s.color)}
@@ -3219,8 +3251,85 @@ function ExpenseEditModal({ dateKey, expense, sites, siteById, workUnits, onClos
   );
 }
 
+// 사진 한 칸: 촬영 / 갤러리 선택, 누르면 크게 보기, 교체·삭제
+function PhotoSlot({ kind, src, onChange }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [zoom, setZoom] = useState(false);
+  const pick = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    setError("");
+    try {
+      onChange(await shrinkPhoto(file, kind.max));
+    } catch {
+      setError("이 사진은 읽을 수 없어요. 다른 사진으로 해 주세요.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const btn = { background: C.card, border: `1px solid ${C.border}`, color: C.ink, minHeight: 40 };
+  return (
+    <div className="min-w-0">
+      <div className="text-xs mb-1.5 font-medium" style={{ color: C.muted }}>
+        {kind.label}
+      </div>
+      <button
+        type="button"
+        onClick={() => setZoom(true)}
+        disabled={!src}
+        aria-label={src ? `${kind.label} 크게 보기` : `${kind.label} 없음`}
+        className="w-full rounded-lg overflow-hidden flex items-center justify-center text-xs"
+        style={{ height: 110, background: C.card, border: `1px ${src ? "solid" : "dashed"} ${C.border}`, color: C.muted }}
+      >
+        {busy ? "불러오는 중…" : src ? (
+          <img src={src} alt={kind.label} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+        ) : "사진 없음"}
+      </button>
+      <div className="grid grid-cols-2 gap-1 mt-1">
+        <label className="flex items-center justify-center gap-1 rounded-lg text-xs cursor-pointer" style={btn}>
+          <Camera size={14} /> 촬영
+          <input type="file" accept="image/*" capture="environment" onChange={pick} disabled={busy} className="sr-only" aria-label={`${kind.label} 촬영`} />
+        </label>
+        <label className="flex items-center justify-center gap-1 rounded-lg text-xs cursor-pointer" style={btn}>
+          <ImageIcon size={14} /> 갤러리
+          <input type="file" accept="image/*" onChange={pick} disabled={busy} className="sr-only" aria-label={`${kind.label} 갤러리`} />
+        </label>
+      </div>
+      {src && (
+        <button
+          type="button"
+          onClick={() => onChange(null)}
+          aria-label={`${kind.label} 삭제`}
+          className="w-full mt-1 flex items-center justify-center gap-1 rounded-lg text-xs"
+          style={{ color: C.muted, minHeight: 36 }}
+        >
+          <Trash2 size={13} /> 삭제
+        </button>
+      )}
+      {error && <p className="text-xs mt-1" style={{ color: C.accent }}>{error}</p>}
+      {zoom && src && (
+        <div
+          className="fixed inset-0 flex items-center justify-center p-3"
+          style={{ background: "rgba(0,0,0,0.88)", zIndex: 70 }}
+          onClick={() => setZoom(false)}
+          role="dialog"
+          aria-label={`${kind.label} 크게 보기 창`}
+        >
+          <img src={src} alt={kind.label} style={{ maxWidth: "100%", maxHeight: "88vh", objectFit: "contain" }} />
+          <button type="button" aria-label="사진 닫기" className="absolute flex items-center justify-center rounded-full" style={{ top: 14, right: 14, width: 44, height: 44, background: "rgba(255,255,255,0.9)", color: "#111" }}>
+            <X size={22} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ==================== Site Edit Modal (same as before) ====================
-function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
+function SiteEditModal({ site, photos: savedPhotos, onClose, onSave, existingColors, onOpenTax }) {
   const isNew = !site;
   const [name, setName] = useState(site?.name || "");
   const [abbr, setAbbr] = useState(site?.abbr || "");
@@ -3236,6 +3345,10 @@ function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
       PALETTE[0]
   );
   const [abbrEdited, setAbbrEdited] = useState(!!site?.abbr);
+  const [company, setCompany] = useState(site?.company || "");
+  const [bizNo, setBizNo] = useState(formatBizNo(site?.bizNo));
+  const [photos, setPhotos] = useState(savedPhotos || {});
+  const bizBad = bizNo !== "" && !isValidBizNo(bizNo);
   const [manager, setManager] = useState(site?.manager || "");
   const [phone, setPhone] = useState(site?.phone || "");
   const [address, setAddress] = useState(site?.address || "");
@@ -3264,6 +3377,8 @@ function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
       mealDefault: Number(mealDefault) > 0 ? Math.round(Number(mealDefault)) : 0,
       mealIncome,
       color,
+      company: company.trim(),
+      bizNo: bizDigits(bizNo),
       manager: manager.trim(),
       phone: phone.trim(),
       address: address.trim(),
@@ -3271,7 +3386,7 @@ function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
       payDay: Number(payDay) >= 1 && Number(payDay) <= 31 ? Math.round(Number(payDay)) : 0,
       taxType,
       taxPct: taxType === "custom" && Number(taxPct) > 0 ? Number(taxPct) : 0,
-    });
+    }, photos);
   };
 
   return (
@@ -3346,6 +3461,97 @@ function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
               fontWeight: 600,
             }}
           />
+        </div>
+
+        <div
+          className="rounded-xl p-3 space-y-3"
+          style={{ background: C.surface, border: `1px solid ${C.border}` }}
+        >
+          <div className="flex items-center gap-1.5 text-sm" style={{ color: C.ink, fontWeight: 700 }}>
+            <Building2 size={15} /> 돈 받을 업체 <span className="text-xs" style={{ color: C.muted, fontWeight: 500 }}>(선택)</span>
+          </div>
+          <div>
+            <label className="text-xs mb-1.5 block font-medium" style={{ color: C.muted }}>
+              업체명
+            </label>
+            <input
+              type="text"
+              value={company}
+              onChange={(e) => setCompany(e.target.value)}
+              placeholder="사업자등록증에 적힌 상호"
+              maxLength={40}
+              aria-label="업체명"
+              className="w-full px-3 py-3 rounded-lg"
+              style={{ background: C.card, border: `1px solid ${C.border}`, color: C.ink, fontSize: "1rem" }}
+            />
+          </div>
+          <div>
+            <label className="text-xs mb-1.5 block font-medium" style={{ color: C.muted }}>
+              사업자번호
+            </label>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={bizNo}
+              onChange={(e) => setBizNo(formatBizNo(e.target.value))}
+              placeholder="000-00-00000"
+              aria-label="사업자번호"
+              className="w-full px-3 py-3 rounded-lg num"
+              style={{ background: C.card, border: `1px solid ${C.border}`, color: C.ink, fontSize: "1rem" }}
+            />
+            {bizBad && (
+              <p className="text-xs mt-1" style={{ color: C.accent }}>
+                {bizDigits(bizNo).length < 10
+                  ? `숫자 10자리예요. 지금 ${bizDigits(bizNo).length}자리`
+                  : "없는 번호 형식이에요. 숫자를 다시 확인해 주세요."}
+              </p>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-xs mb-1.5 block font-medium" style={{ color: C.muted }}>
+                담당자 이름
+              </label>
+              <input
+                type="text"
+                value={manager}
+                onChange={(e) => setManager(e.target.value)}
+                maxLength={20}
+                aria-label="담당자"
+                className="w-full px-3 py-2.5 rounded-lg text-sm"
+                style={{ background: C.card, border: `1px solid ${C.border}`, color: C.ink }}
+              />
+            </div>
+            <div>
+              <label className="text-xs mb-1.5 block font-medium" style={{ color: C.muted }}>
+                전화번호
+              </label>
+              <input
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                maxLength={20}
+                aria-label="전화번호"
+                className="w-full px-3 py-2.5 rounded-lg text-sm num"
+                style={{ background: C.card, border: `1px solid ${C.border}`, color: C.ink }}
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {PHOTO_KINDS.map((k) => (
+              <PhotoSlot
+                key={k.id}
+                kind={k}
+                src={photos[k.id]}
+                onChange={(v) =>
+                  setPhotos((prev) => {
+                    const { [k.id]: _old, ...rest } = prev;
+                    return v ? { ...rest, [k.id]: v } : rest;
+                  })
+                }
+              />
+            ))}
+          </div>
         </div>
 
         <div>
@@ -3521,37 +3727,6 @@ function SiteEditModal({ site, onClose, onSave, existingColors, onOpenTax }) {
           <p className="text-[11px] mt-1" style={{ color: C.muted }}>
             넣으면 수금·미수금 표시가 켜져요.
           </p>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className="text-xs mb-1.5 block font-medium" style={{ color: C.muted }}>
-              담당자 (선택)
-            </label>
-            <input
-              type="text"
-              value={manager}
-              onChange={(e) => setManager(e.target.value)}
-              maxLength={20}
-              aria-label="담당자"
-              className="w-full px-3 py-2.5 rounded-lg text-sm"
-              style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.ink }}
-            />
-          </div>
-          <div>
-            <label className="text-xs mb-1.5 block font-medium" style={{ color: C.muted }}>
-              전화번호 (선택)
-            </label>
-            <input
-              type="tel"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              maxLength={20}
-              aria-label="전화번호"
-              className="w-full px-3 py-2.5 rounded-lg text-sm num"
-              style={{ background: C.surface, border: `1px solid ${C.border}`, color: C.ink }}
-            />
-          </div>
         </div>
 
         <div>
@@ -4928,7 +5103,7 @@ function DataModal({
             <FileSpreadsheet size={16} /> 연간 요약 · 엑셀(CSV) 내보내기
           </button>
           <p className="text-[11px] text-center" style={{ color: C.muted }}>
-            오늘도 우쭈쭈 v1.11
+            오늘도 우쭈쭈 v1.12
           </p>
         </div>
       )}

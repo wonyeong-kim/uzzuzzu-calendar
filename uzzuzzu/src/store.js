@@ -4,11 +4,14 @@
 //  - 저장된 데이터를 읽지 못하면 "빈 값으로 덮어쓰지 않는다". 원본을 따로 보관하고 화면에 알린다.
 //  - 저장이 실패하면 조용히 넘어가지 않고 true/false 로 알려준다.
 
+import { cleanPhotos } from "./company.js";
+
 export const APP_ID = "uzzuzzu";
 export const BACKUP_VERSION = 2;
 
 export const DATA_KEYS = [
   { name: "sites", label: "현장", kind: "array" },
+  { name: "sitePhotos", label: "업체 사진", kind: "object" },
   { name: "workUnits", label: "공수 기록", kind: "object" },
   { name: "offDays", label: "휴무 기록", kind: "object" },
   { name: "expenses", label: "경비 기록", kind: "object" },
@@ -120,7 +123,11 @@ export const getPreRestoreSnapshot = () => {
 // ---------- 백업 ----------
 export function buildBackup(data) {
   const out = {};
-  for (const k of DATA_KEYS) out[k.name] = data[k.name] ?? (k.kind === "array" ? [] : {});
+  for (const k of DATA_KEYS) {
+    // 사진을 뺀 보관본은 항목 자체를 넣지 않는다 (복원할 때 "사진 모두 삭제"로 읽히지 않게)
+    if (k.name === "sitePhotos" && data[k.name] === undefined) continue;
+    out[k.name] = data[k.name] ?? (k.kind === "array" ? [] : {});
+  }
   return JSON.stringify({
     app: APP_ID,
     version: BACKUP_VERSION,
@@ -170,7 +177,18 @@ export function parseBackup(text) {
     return good;
   });
   const siteIds = new Set(sites.map((s) => s.id));
-  data.sites = sites;
+  data.sites = sites.map((s) => {
+    const c = { ...s };
+    for (const f of ["company", "bizNo"]) if (c[f] !== undefined && typeof c[f] !== "string") delete c[f];
+    return c;
+  });
+  // 사진 항목이 없는 백업(v1.11 이전)은 null: 복원해도 지금 사진을 그대로 둔다
+  if (obj.data.sitePhotos === undefined || obj.data.sitePhotos === null) data.sitePhotos = null;
+  else {
+    const cleaned = cleanPhotos(data.sitePhotos, siteIds);
+    data.sitePhotos = cleaned.photos;
+    dropped += cleaned.dropped;
+  }
 
   const cleanMap = (m, valid) => {
     const out = {};

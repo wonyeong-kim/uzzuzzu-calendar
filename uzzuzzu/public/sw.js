@@ -1,5 +1,5 @@
 // 오프라인에서도 열리도록 앱 파일을 보관한다. (기록 데이터는 localStorage 이므로 여기와 무관)
-const VERSION = "uzzuzzu-v1.11.0";
+const VERSION = "uzzuzzu-v1.12.0";
 const SHELL = `${VERSION}-shell`;
 const ASSETS = `${VERSION}-assets`;
 const FONTS = `${VERSION}-fonts`;
